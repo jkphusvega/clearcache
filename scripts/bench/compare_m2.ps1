@@ -23,6 +23,13 @@ $m2Target = Join-Path $env:TEMP "clearcache-m2-target"
 New-Item -ItemType Directory -Force $work | Out-Null
 
 function Build-Example([string] $dir, [string] $targetDir) {
+    # The Tauri build script wants the frontend output folder (`dist`, git-ignored) to exist;
+    # a fresh clone has none, and the scan example does not use it.
+    $dist = Join-Path $dir "dist"
+    if (-not (Test-Path $dist)) {
+        New-Item -ItemType Directory $dist | Out-Null
+        Set-Content -Path (Join-Path $dist "index.html") -Value "<!doctype html>" -Encoding ascii
+    }
     Push-Location (Join-Path $dir "src-tauri")
     try {
         $env:CARGO_TARGET_DIR = $targetDir
@@ -39,11 +46,6 @@ function Build-Example([string] $dir, [string] $targetDir) {
 if (Test-Path $wt) { git -C $repo worktree remove --force $wt }
 git -C $repo worktree add --detach $wt $Commit | Out-Null
 try {
-    $dist = Join-Path $wt "dist"
-    if (-not (Test-Path $dist)) {
-        New-Item -ItemType Directory $dist | Out-Null
-        Set-Content -Path (Join-Path $dist "index.html") -Value "<!doctype html>" -Encoding ascii
-    }
     $m2Exe = Build-Example $wt $m2Target
     $m2Copy = Join-Path $work "scan-m2.exe"
     Copy-Item $m2Exe $m2Copy -Force
