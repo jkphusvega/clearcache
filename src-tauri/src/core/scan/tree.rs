@@ -283,19 +283,29 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         }
     }
     // A plain folder below the threshold stays only for something shown in the tree below it;
-    // one kept just for group-only members goes, and its rows move up (D3). One that holds
-    // something protected stays, so its bytes keep their column whether or not a group formed
-    // (T5 audit 6).
-    let retained: Vec<bool> = (0..n)
-        .map(|i| {
-            i == 0
-                || facts[i].rule.is_some()
-                || facts[i].pinned
-                || keep_up[i]
-                || !protections[i].is_empty()
-                || nodes[i].logical_bytes.unwrap_or(0) >= threshold
-        })
-        .collect();
+    // one kept just for group-only members goes, and its rows move up (D3). It also stays when
+    // its bytes would land in another column than its own: removed, they join the rest row of
+    // the nearest folder kept above, which takes that folder's column (T5 audit 6). Folders in
+    // the same column as that one still go, so a sync root full of projects folds as before
+    // (T5 fix review). Pre-order: every ancestor is decided before its descendants.
+    let mut retained = vec![false; n];
+    for i in 0..n {
+        let base = i == 0
+            || facts[i].rule.is_some()
+            || facts[i].pinned
+            || keep_up[i]
+            || nodes[i].logical_bytes.unwrap_or(0) >= threshold;
+        retained[i] = base || {
+            let mut p = parent[i];
+            while let Some(q) = p {
+                if retained[q] {
+                    break;
+                }
+                p = parent[q];
+            }
+            p.is_some_and(|q| nodes[q].category != nodes[i].category)
+        };
+    }
     let mut new_parent: Vec<Option<usize>> = vec![None; n];
     for i in 1..n {
         let mut p = parent[i];

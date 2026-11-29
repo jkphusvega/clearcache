@@ -1751,6 +1751,60 @@ mod t5 {
         assert_eq!(columns[0].0, 5010);
     }
 
+    /// T5 fix review: an ancestor stays only when its column differs from the folder its bytes
+    /// would move to. Projects inside a sync root fold as before (only the sync root itself,
+    /// a different column from the scan root, stays), and an unreadable folder next to the
+    /// projects keeps nothing above it.
+    #[test]
+    fn t5_audit_6_same_column_ancestors_still_fold() {
+        let in_tree = |r: &ScanResult, root: &Path| -> Vec<String> {
+            r.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Folder && n.in_tree)
+                .map(|n| {
+                    Path::new(&n.path)
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        };
+        for sync in [false, true] {
+            let fx = fixture();
+            let root = fx.path();
+            let home = root.join("home");
+            let od = root.join("od");
+            for p in ["a", "b", "c"] {
+                let proj = od.join(p).join("proj");
+                write_file(&proj.join("package.json"), 10);
+                write_file(&proj.join(r"node_modules\i.js"), 100);
+            }
+            let det = SyncRootDetection::with_roots(if sync { vec![od.clone()] } else { vec![] });
+            let mut c = rules_cfg(root, &home, GIB);
+            c.protect = Some(Arc::new(ProtectContext::new(env_for(&home), &det)));
+            let r = walk_phase(&c, &det, &Progress::default()).unwrap().0;
+            let want: &[&str] = if sync { &["", "od"] } else { &[""] };
+            assert_eq!(in_tree(&r, root), want, "sync root: {sync}");
+            assert_eq!(r.groups.len(), 1);
+            assert_bytes_add_up(&r);
+        }
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        for p in ["a", "b"] {
+            let proj = root.join("work").join(p).join("proj");
+            write_file(&proj.join("package.json"), 10);
+            write_file(&proj.join(r"node_modules\i.js"), 100);
+        }
+        let locked = root.join(r"work\a\locked");
+        write_file(&locked.join("x"), 1);
+        let _deny = crate::core::testzone::deny_list(&locked);
+        let r = run(&rules_cfg(root, &home, GIB));
+        assert_eq!(in_tree(&r, root), [""]);
+        assert_bytes_add_up(&r);
+    }
+
     /// Audit 7: without a verdict nothing is selectable, and no row gives a target.
     #[test]
     fn t5_audit_7_no_verdict_means_not_selectable() {

@@ -635,7 +635,7 @@ DESIGN.md                    화면 규칙 (디자인 리뷰 5A, T6에서 작성
 | 3(중간) | Temp 안의 1 GB `.pst`가 가상 행에 들어가고, 가상 행이 Temp의 고정 판정(사용자 데이터)을 복사하면서 이유 문구만 임시 파일로 덮어씀 | 1 GB 이상 메일 저장소를 품은 구성원(또는 그런 파일 자체)은 가상 행에서 뺀다. 가상 행 판정은 Temp의 내용에서 온 고정(`LargeFiles`·`ContainsRepo`)을 빼고 규칙으로 다시 내리고, 이유 문구는 규칙 판정일 때만 바꾼다. Temp 행 자체의 판정과 이유는 그대로 | `t5_audit_3_mail_store_in_temp_stays_out_of_virtual_row` |
 | 4(중간) | Temp 나이·크기를 목록 정보로 재서 열린 채 쓰이는 파일이 "오래됨"으로 잡힘 | M4 요구사항: 격리 직전 재계산은 핸들로 | — (M4) |
 | 5(중간) | 클라우드 속성 폴더 자체는 선택 가능, 그 부모만 막힘. `check_item`은 그 폴더를 거부 | 동기화 루트 밖의 클라우드 속성 폴더는 자기 자신에도 `Self_(CloudFile)`을 붙인다(부모의 `Self_`는 T4대로, 감지되지 않은 동기화 루트의 신호). Temp 구성원으로도 빠짐 | `t5_audit_5_cloud_attribute_folder_is_blocked_itself`, `t5_audit_5_blocked_matches_check_item`(섞인 픽스처의 모든 폴더 행에서 "보호 이유로 막힘 ⇔ `check_item` 거부") |
-| 6(낮음) | 묶음 때문에 지운 작은 조상의 보호 바이트가 상위 모음 행 칸으로 옮겨져, "건드리면 안 됨"이 프로젝트 수에 따라 바뀜 | 보호 사실을 품은 작은 조상은 묶음 때문에 지우지 않는다 | `t5_audit_6_protected_ancestor_keeps_its_column` |
+| 6(낮음) | 묶음 때문에 지운 작은 조상의 보호 바이트가 상위 모음 행 칸으로 옮겨져, "건드리면 안 됨"이 프로젝트 수에 따라 바뀜 | 작은 조상을 지우면 그 바이트가 들어갈 새 부모(가장 가까운 남는 조상)와 칸이 다를 때만 남긴다. 처음에는 "보호 사실이 하나라도 있으면 남김"으로 고쳤는데, 수정 검토(감사 세션, 2026-11-29)에서 동기화 루트 안의 프로젝트 폴더가 모두 다시 펼쳐지는 D3 회귀가 나와 바꿨다 | `t5_audit_6_protected_ancestor_keeps_its_column`, `t5_audit_6_same_column_ancestors_still_fold`(동기화 루트 안 프로젝트 3개, 읽을 수 없는 폴더 옆 프로젝트) |
 | 7(낮음) | 판정이 없으면 `blocked: None`(= 선택 가능)이 기본값 | 판정이 없는 행(규칙 없음, 보호 컨텍스트 없음)과 새로 만든 모음·가상 행의 기본값을 `Blocked::NotJudged`로. 경로를 `CanonPath`로 바꿀 수 없으면 `Protected(Self_(Unresolved))`(`check_item`과 같음) | `t5_audit_7_no_verdict_means_not_selectable` |
 | 8(낮음) | 화면이 `in_tree`를 보지 않아 묶음 전용 구성원이 트리에 다 보임 | T7 작업에 넣음 | — (T7) |
 | 9(낮음) | 묶음의 칸과 합계가 구성원별 차이를 숨김 | M3b 요구사항(묶음 선택은 구성원별 검사·합계), M6 요구사항(멈추지 않는 사용자 규칙의 겹치는 구성원) | — (M3b·M6) |
