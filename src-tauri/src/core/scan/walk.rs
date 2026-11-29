@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use super::attrs::{self, EntryKind};
 use super::policy::{DirDecision, DirPolicy, PolicyContext, TAG_SYSTEM};
 use super::progress::Progress;
+use super::GIB;
 use crate::core::paths;
 use crate::core::protect::{
     file_protection, CanonPath, ProtectContext, Protection, Protections, Reason, Stop,
@@ -77,6 +78,9 @@ pub struct TreeNode {
     pub direct_entries: u32,
     /// For a `contents_older_than` rule folder (Temp): each item directly inside (D10).
     pub members: Vec<Member>,
+    /// A `.git` is here or anywhere below, stopping rule folders included. Only Temp members
+    /// use it: `repo_root` is not looked for below a stopping rule folder.
+    pub git_below: bool,
 }
 
 /// One item directly inside a `contents_older_than` rule folder.
@@ -86,8 +90,9 @@ pub struct Member {
     pub bytes: u64,
     /// max(creation, write) of the item and everything in it (D10).
     pub touch: u64,
-    /// Holds something protected or unreadable (D23): never part of the virtual row.
-    pub protected: bool,
+    /// Never part of the virtual row: it holds something protected or unreadable (D23), a
+    /// `.git` (someone's clone) or a 1 GB mail store (T5 audit 2, 3).
+    pub kept: bool,
 }
 
 pub struct WalkConfig {
@@ -142,6 +147,9 @@ struct Above {
     self_touch: u64,
     /// This folder's rule takes only old items directly inside (D10): summarize them.
     collect_members: bool,
+    /// The folder's own entry carries a cloud attribute outside every detected sync root: it
+    /// is itself a cloud item, as `check_item` sees it (T5 audit 5).
+    self_cloud: bool,
 }
 
 /// Returns `None` if cancelled.
@@ -196,13 +204,18 @@ fn touch(meta: &fs::Metadata) -> u64 {
     meta.creation_time().max(meta.last_write_time())
 }
 
-/// The folder's own protection reasons from its path.
-fn own_protections(sh: &Shared, path: &Path) -> Protections {
-    sh.cfg
+/// The folder's own protection reasons from its path and its own entry.
+fn own_protections(sh: &Shared, path: &Path, above: Above) -> Protections {
+    let mut p = sh
+        .cfg
         .protect
         .as_ref()
         .map(|ctx| ctx.path_protections(path))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if above.self_cloud {
+        p.add(Protection::Self_(Reason::CloudFile));
+    }
+    p
 }
 
 fn unreadable(
@@ -214,7 +227,7 @@ fn unreadable(
     above: Above,
 ) -> TreeNode {
     // Its contents are unknown, so something protected could hide there (S2).
-    let mut protections = own_protections(sh, &path);
+    let mut protections = own_protections(sh, &path, above);
     protections.add(Protection::Contains(Reason::Unreadable));
     TreeNode {
         path,
@@ -237,6 +250,7 @@ struct Sub {
     name: String,
     decision: DirDecision,
     touch: u64,
+    cloud: bool,
 }
 
 fn walk_dir(
@@ -276,7 +290,7 @@ fn walk_dir(
         name,
         tag,
         pinned: decision.pinned,
-        protections: own_protections(sh, &path),
+        protections: own_protections(sh, &path, above),
         in_repo: above.in_repo,
         latest_touch: above.self_touch,
         ..Default::default()
@@ -315,7 +329,11 @@ fn walk_dir(
         ) {
             node.direct_entries += 1;
         }
-        if !above.stopped && paths::eq_ci(&ename, ".git") {
+        let is_git = paths::eq_ci(&ename, ".git");
+        if is_git {
+            node.git_below = true;
+        }
+        if !above.stopped && is_git {
             // A worktree or submodule has a `.git` file, a normal clone a folder.
             repo_here = true;
         }
@@ -336,7 +354,7 @@ fn walk_dir(
                         path: path.join(&os_name),
                         bytes: 0,
                         touch: touch(&meta),
-                        protected: true,
+                        kept: true,
                     });
                 }
                 file_names.push(ename);
@@ -354,7 +372,8 @@ fn walk_dir(
                 node.latest_mtime = node.latest_mtime.max(mtime);
                 node.latest_touch = node.latest_touch.max(touch(&meta));
                 let ext = ext_of(&ename);
-                if MAIL_EXTS.contains(&ext.as_str()) {
+                let mail = MAIL_EXTS.contains(&ext.as_str());
+                if mail {
                     node.mail_bytes += size;
                 }
                 *node.exts.entry(ext).or_default() += size;
@@ -364,7 +383,7 @@ fn walk_dir(
                         path: path.join(&os_name),
                         bytes: size,
                         touch: touch(&meta),
-                        protected: protected.is_some(),
+                        kept: protected.is_some() || is_git || (mail && size >= GIB),
                     });
                 }
                 if let Some(r) = protected {
@@ -389,7 +408,10 @@ fn walk_dir(
                 // Joined to the plain path with the name as listed: `\\?\` is only for the read
                 // itself (2nd audit D1), and the name is never re-encoded (A1).
                 let child_path = path.join(&os_name);
-                if attrs::is_cloud_only(meta.file_attributes()) && !in_sync_root {
+                // Outside every detected sync root a cloud folder is itself a cloud item and
+                // marks an undetected sync root around it (T4), so both are protected.
+                let cloud = attrs::is_cloud_only(meta.file_attributes()) && !in_sync_root;
+                if cloud {
                     node.protections.add(Protection::Self_(Reason::CloudFile));
                 }
                 let d = sh.cfg.policy.decide(&child_path, &ename, measure_only);
@@ -416,6 +438,7 @@ fn walk_dir(
                         name: ename,
                         decision: d,
                         touch: touch(&meta),
+                        cloud,
                     }),
                 }
             }
@@ -440,6 +463,7 @@ fn walk_dir(
                 self_touch: 0,
                 collect_members: rule
                     .is_some_and(|r| r.target_mode == TargetMode::ContentsOlderThan),
+                self_cloud: false,
             },
         )
     };
@@ -454,6 +478,7 @@ fn walk_dir(
             };
             let (stop, mut a) = child_above(rule);
             a.self_touch = s.touch;
+            a.self_cloud = s.cloud;
             (s, rule, stop, a)
         })
         .collect();
@@ -478,7 +503,7 @@ fn walk_dir(
             path: c.path.clone(),
             bytes: c.logical.unwrap_or(0),
             touch: c.latest_touch,
-            protected: !c.protections.is_empty(),
+            kept: !c.protections.is_empty() || c.git_below || c.mail_bytes >= GIB,
         }));
     }
     for c in &children {
@@ -487,6 +512,7 @@ fn walk_dir(
         node.latest_mtime = node.latest_mtime.max(c.latest_mtime);
         node.latest_touch = node.latest_touch.max(c.latest_touch);
         node.mail_bytes += c.mail_bytes;
+        node.git_below |= c.git_below;
         node.skipped_descendants += c.skipped_descendants;
         node.contains_repo |= c.repo_root || c.contains_repo;
         node.keeps_rule_node |= c.rule.is_some() || c.keeps_rule_node;

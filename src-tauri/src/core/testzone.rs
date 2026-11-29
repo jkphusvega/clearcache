@@ -22,6 +22,46 @@ pub fn write_file(path: &Path, bytes: usize) {
     fs::write(path, vec![b'x'; bytes]).unwrap();
 }
 
+/// A file of `len` bytes that takes no disk space (sparse), for size thresholds such as 1 GiB.
+pub fn sparse_file(path: &Path, len: u64) {
+    write_file(path, 0);
+    let st = std::process::Command::new("fsutil")
+        .args(["sparse", "setflag"])
+        .arg(path)
+        .output()
+        .expect("run fsutil");
+    assert!(st.status.success(), "fsutil sparse setflag failed");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(len)
+        .unwrap();
+}
+
+/// Sets FILE_ATTRIBUTE_OFFLINE (`attrib +O`), the attribute a cloud placeholder carries.
+/// The returned guard clears it again so the fixture can be removed.
+pub fn offline(path: &Path) -> Offline {
+    let st = std::process::Command::new("attrib")
+        .arg("+O")
+        .arg(path)
+        .status()
+        .expect("run attrib");
+    assert!(st.success(), "attrib +O failed");
+    Offline(path.to_path_buf())
+}
+
+pub struct Offline(PathBuf);
+
+impl Drop for Offline {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("attrib")
+            .arg("-O")
+            .arg(&self.0)
+            .status();
+    }
+}
+
 /// Creates a folder whose name Win32 would rewrite (trailing dot or space), through the
 /// verbatim path; `TempDir` can still remove it.
 pub fn odd_dir(path: &Path) {

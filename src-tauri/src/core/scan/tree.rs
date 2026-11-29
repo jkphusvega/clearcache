@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 
 use super::walk::Member;
 use super::{FlatNode, GIB};
-use crate::core::protect::{CanonPath, ProtectContext, Protection, Protections, Stop};
+use crate::core::protect::{CanonPath, ProtectContext, Protection, Protections, Reason, Stop};
 use crate::core::rules::pattern::RuleMatcher;
 use crate::core::rules::{
-    judge, personal_folder, Action, Category, Depth, Facts, Fixed, TargetMode,
+    judge, personal_folder, Action, Category, Depth, Facts, Fixed, TargetMode, Verdict,
+    VerdictSource,
 };
 
 pub const REST_NAME: &str = "1 GB 미만 폴더와 파일";
@@ -63,6 +64,9 @@ pub enum Blocked {
     ContentsOnly,
     /// A rest row: small items not shown one by one.
     SmallItems,
+    /// No verdict (no rules or no protection context): nothing is selectable by default
+    /// (T5 audit 7).
+    NotJudged,
 }
 
 /// What the "선택 불가" chip groups by (D24).
@@ -173,6 +177,9 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
 
     // 1. Verdicts, top-down (the flat list is in pre-order: parents first).
     let mut protections: Vec<Protections> = facts.iter().map(|f| f.protections.clone()).collect();
+    // A Temp folder's virtual row is judged by the rule alone: what pins Temp from its contents
+    // (a mail store, a repository) stays out of the row with the member holding it (T5 audit 3).
+    let mut virtual_verdicts: Vec<Option<Verdict>> = vec![None; n];
     if let (Some(rules), Some(ctx)) = (input.rules, input.ctx) {
         let mut inherited: Vec<Option<usize>> = vec![None; n];
         for i in 0..n {
@@ -204,24 +211,38 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
             } else {
                 None
             };
-            let verdict = judge(
-                ctx,
-                &Facts {
-                    path: canon.as_ref(),
-                    protection: protections[i].clone(),
-                    rule: f.rule.map(|r| rules.rule(r)),
-                    inherited: inherited[i].map(|r| rules.rule(r)),
-                    fixed,
-                    inside_fixed,
-                    in_repo: f.in_repo,
-                },
-            );
+            let here = Facts {
+                path: canon.as_ref(),
+                protection: protections[i].clone(),
+                rule: f.rule.map(|r| rules.rule(r)),
+                inherited: inherited[i].map(|r| rules.rule(r)),
+                fixed,
+                inside_fixed,
+                in_repo: f.in_repo,
+            };
+            let verdict = judge(ctx, &here);
             nodes[i].category = Some(verdict.category());
             nodes[i].rule_id = f.rule.map(|r| rules.rule(r).id.clone());
             nodes[i].verdict = Some(verdict);
             let contents_only = f
                 .rule
                 .is_some_and(|r| rules.rule(r).target_mode == TargetMode::ContentsOlderThan);
+            if contents_only {
+                // The row's own protections are the folder's path, not what it holds.
+                let mut v = judge(
+                    ctx,
+                    &Facts {
+                        protection: ctx.path_protections(&path),
+                        fixed: fixed
+                            .filter(|x| !matches!(x, Fixed::LargeFiles | Fixed::ContainsRepo)),
+                        ..here
+                    },
+                );
+                if v.source == VerdictSource::Rule {
+                    v.reason = TEMP_OLD_REASON.to_string();
+                }
+                virtual_verdicts[i] = Some(v);
+            }
             nodes[i].blocked =
                 blocked_for(&nodes[i], Some(ctx), input.read_only_volume, contents_only);
         }
@@ -262,13 +283,16 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         }
     }
     // A plain folder below the threshold stays only for something shown in the tree below it;
-    // one kept just for group-only members goes, and its rows move up (D3).
+    // one kept just for group-only members goes, and its rows move up (D3). One that holds
+    // something protected stays, so its bytes keep their column whether or not a group formed
+    // (T5 audit 6).
     let retained: Vec<bool> = (0..n)
         .map(|i| {
             i == 0
                 || facts[i].rule.is_some()
                 || facts[i].pinned
                 || keep_up[i]
+                || !protections[i].is_empty()
                 || nodes[i].logical_bytes.unwrap_or(0) >= threshold
         })
         .collect();
@@ -296,6 +320,9 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
     for i in 0..n {
         nodes[i].in_tree = in_tree[i];
         nodes[i].tree_bytes = nodes[i].logical_bytes.unwrap_or(0);
+        if nodes[i].verdict.is_none() {
+            nodes[i].blocked = Some(Blocked::NotJudged);
+        }
     }
     struct Extra {
         node: FlatNode,
@@ -321,7 +348,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
             let (old, rest): (Vec<&Member>, Vec<&Member>) = facts[i]
                 .members
                 .iter()
-                .partition(|m| !m.protected && m.touch < cutoff);
+                .partition(|m| !m.kept && m.touch < cutoff);
             let old_bytes: u64 = old.iter().map(|m| m.bytes).sum();
             if !old.is_empty() {
                 let mut row = extra_row(
@@ -331,16 +358,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                     old_bytes,
                     old.len(),
                 );
-                if let Some(v) = &nodes[i].verdict {
-                    let mut v = v.clone();
-                    v.reason = TEMP_OLD_REASON.to_string();
-                    // The row's own protections are the folder's path, not what it holds.
-                    let own = input
-                        .ctx
-                        .map(|c| c.path_protections(Path::new(&nodes[i].path)))
-                        .unwrap_or_default();
-                    v.protection = own.primary();
-                    v.protections = own;
+                if let Some(v) = virtual_verdicts[i].take() {
                     row.category = Some(v.category());
                     row.verdict = Some(v);
                     row.blocked = blocked_for(&row, input.ctx, input.read_only_volume, false);
@@ -553,7 +571,7 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
         group_id: None,
         verdict: None,
         category: None,
-        blocked: None,
+        blocked: Some(Blocked::NotJudged),
         item_count: Some(count as u32),
     }
 }
@@ -566,7 +584,9 @@ fn blocked_for(
     read_only: bool,
     contents_only: bool,
 ) -> Option<Blocked> {
-    let v = x.verdict.as_ref()?;
+    let Some(v) = x.verdict.as_ref() else {
+        return Some(Blocked::NotJudged);
+    };
     if let Some(protection) = v.protections.primary() {
         return Some(Blocked::Protected { protection });
     }
@@ -579,8 +599,14 @@ fn blocked_for(
     if contents_only {
         return Some(Blocked::ContentsOnly);
     }
-    let ctx = ctx?;
-    let canon = CanonPath::new(Path::new(&x.path))?;
+    let Some(ctx) = ctx else {
+        return Some(Blocked::NotJudged);
+    };
+    let Some(canon) = CanonPath::new(Path::new(&x.path)) else {
+        return Some(Blocked::Protected {
+            protection: Protection::Self_(Reason::Unresolved),
+        });
+    };
     if ctx.sync_unverified(&canon) {
         return Some(Blocked::SyncDetectionFailed);
     }
@@ -588,4 +614,24 @@ fn blocked_for(
         .map(|u| Blocked::ProtectionUnresolved {
             what: u.what.clone(),
         })
+}
+
+/// What an operation on row `id` acts on (T5 audit 1). A folder or file row is its own path; a
+/// Temp virtual row is its old members, never Temp itself; a rest row is nothing. A blocked row
+/// is refused with its reason, so no caller reaches a path the screen would not let it pick.
+pub fn targets(nodes: &[FlatNode], temp: &[TempMembers], id: u32) -> Result<Vec<PathBuf>, Blocked> {
+    let x = nodes.get(id as usize).ok_or(Blocked::NotJudged)?;
+    if let Some(b) = &x.blocked {
+        return Err(b.clone());
+    }
+    match x.kind {
+        NodeKind::Folder | NodeKind::File => Ok(vec![PathBuf::from(&x.path)]),
+        NodeKind::Virtual => temp
+            .iter()
+            .find(|t| t.node_id == id)
+            .filter(|t| !t.paths.is_empty())
+            .map(|t| t.paths.clone())
+            .ok_or(Blocked::NotJudged),
+        NodeKind::Rest => Err(Blocked::SmallItems),
+    }
 }

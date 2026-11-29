@@ -1490,6 +1490,283 @@ mod t5 {
             .all(|id| !r.nodes[*id as usize].path.ends_with(r"a\node_modules")));
         assert_bytes_add_up(&r);
     }
+
+    // ----- T5 audit (docs/audits/2026-11-29-t5.md), repro tests from its PoC -----
+
+    fn old_time() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800) // 2020-01-01
+    }
+
+    /// Ages every listed path (files and folders, under `base`) to 2020-01-01.
+    fn age(base: &Path, rels: &[&str]) {
+        for rel in rels {
+            set_times(&base.join(rel), old_time(), old_time());
+        }
+    }
+
+    fn virtual_row(r: &ScanResult) -> &FlatNode {
+        r.nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Virtual)
+            .expect("a virtual row")
+    }
+
+    fn member_names(r: &ScanResult) -> Vec<String> {
+        let mut v: Vec<String> = r
+            .temp_members
+            .iter()
+            .flat_map(|t| t.paths.iter())
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Audit 1: an operation on the virtual row acts on its old members, never on Temp, whose
+    /// path the row only shows. Temp itself and the rest rows give nothing to act on.
+    #[test]
+    fn t5_audit_1_targets_of_virtual_row_are_its_members() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        write_file(&temp.join("old.txt"), 100);
+        age(&temp, &["old.txt"]);
+        write_file(&temp.join("in-use-recent.log"), 100);
+        let npm = home.join(r"AppData\Local\npm-cache");
+        write_file(&npm.join("index"), 300);
+        let r = run(&rules_cfg(root, &home, GIB));
+
+        let virt = virtual_row(&r);
+        assert_eq!(Path::new(&virt.path), temp, "the path column shows Temp");
+        assert_eq!(virt.blocked, None);
+        assert_eq!(r.targets(virt.id), Ok(vec![temp.join("old.txt")]));
+        let temp_row = at(&r, &temp);
+        assert_eq!(r.targets(temp_row.id), Err(Blocked::ContentsOnly));
+        let rest = rest_of(&r, temp_row.id);
+        assert_eq!(r.targets(rest.id), Err(Blocked::SmallItems));
+        assert_eq!(r.targets(at(&r, &npm).id), Ok(vec![npm.clone()]));
+        assert_eq!(r.targets(u32::MAX), Err(Blocked::NotJudged));
+        // No row of any kind hands out a path a rest or virtual row only displays.
+        for n in &r.nodes {
+            if let Ok(paths) = r.targets(n.id) {
+                if n.kind == NodeKind::Virtual {
+                    assert!(!paths.iter().any(|p| p == Path::new(&n.path)));
+                }
+                assert!(n.kind != NodeKind::Rest);
+            }
+        }
+    }
+
+    /// Audit 2: a clone left in Temp (a `.git` folder, or a worktree's `.git` file) is not one
+    /// of Temp's old items, however old it is.
+    #[test]
+    fn t5_audit_2_repo_in_temp_stays_out_of_virtual_row() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        write_file(&temp.join(r"clone\.git\HEAD"), 10);
+        write_file(&temp.join(r"clone\src\main.rs"), 10);
+        write_file(&temp.join(r"wt\.git"), 10);
+        write_file(&temp.join(r"wt\deep\x\y.rs"), 10);
+        write_file(&temp.join(r"nested\a\b\.git\HEAD"), 10);
+        write_file(&temp.join("old.txt"), 100);
+        age(
+            &temp,
+            &[
+                r"clone\.git\HEAD",
+                r"clone\src\main.rs",
+                r"clone\.git",
+                r"clone\src",
+                "clone",
+                r"wt\.git",
+                r"wt\deep\x\y.rs",
+                r"wt\deep\x",
+                r"wt\deep",
+                "wt",
+                r"nested\a\b\.git\HEAD",
+                r"nested\a\b\.git",
+                r"nested\a\b",
+                r"nested\a",
+                "nested",
+                "old.txt",
+            ],
+        );
+        let r = run(&rules_cfg(root, &home, GIB));
+        assert_eq!(member_names(&r), ["old.txt"]);
+        let virt = virtual_row(&r);
+        assert_eq!(virt.category, Some(Category::CleanNow));
+        let rest = rest_of(&r, at(&r, &temp).id);
+        assert_eq!(rest.item_count, Some(3), "clone, wt, nested");
+        assert_bytes_add_up(&r);
+    }
+
+    /// Audit 3: a 1 GB mail store in Temp stays out of the virtual row, and the row keeps the
+    /// rule's verdict and reason instead of taking Temp's pin from it.
+    #[test]
+    fn t5_audit_3_mail_store_in_temp_stays_out_of_virtual_row() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        crate::core::testzone::sparse_file(&temp.join(r"mailbak\archive.pst"), GIB);
+        crate::core::testzone::sparse_file(&temp.join("loose.ost"), GIB);
+        write_file(&temp.join("small.pst"), 100);
+        write_file(&temp.join("old.txt"), 100);
+        age(
+            &temp,
+            &[
+                r"mailbak\archive.pst",
+                "mailbak",
+                "loose.ost",
+                "small.pst",
+                "old.txt",
+            ],
+        );
+        let r = run(&rules_cfg(root, &home, GIB));
+
+        assert_eq!(member_names(&r), ["old.txt", "small.pst"]);
+        let virt = virtual_row(&r);
+        let v = virt.verdict.as_ref().unwrap();
+        assert_eq!(v.grade, Grade::Safe);
+        assert_eq!(v.reason, tree::TEMP_OLD_REASON);
+        assert_eq!(virt.category, Some(Category::CleanNow));
+        assert_eq!(virt.tree_bytes, 200);
+        // Temp itself still says why it is pinned.
+        let tv = at(&r, &temp).verdict.as_ref().unwrap();
+        assert_eq!(tv.grade, Grade::UserData);
+        assert_ne!(tv.reason, tree::TEMP_OLD_REASON);
+        assert_bytes_add_up(&r);
+    }
+
+    /// Audit 5: a folder with a cloud attribute is blocked itself, as `check_item` refuses it,
+    /// and in Temp it is not an old item.
+    #[test]
+    fn t5_audit_5_cloud_attribute_folder_is_blocked_itself() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let cloud = root.join(r"work\clouddir");
+        write_file(&cloud.join("x.bin"), 100);
+        let temp = home.join(r"AppData\Local\Temp");
+        let tcloud = temp.join("clouddir");
+        write_file(&tcloud.join("x.bin"), 100);
+        write_file(&temp.join("old.txt"), 100);
+        age(&temp, &[r"clouddir\x.bin", "clouddir", "old.txt"]);
+        let _a = crate::core::testzone::offline(&cloud);
+        let _b = crate::core::testzone::offline(&tcloud);
+        let r = run(&rules_cfg(root, &home, 1));
+
+        for p in [&cloud, &root.join("work")] {
+            assert!(
+                matches!(
+                    at(&r, p).blocked,
+                    Some(Blocked::Protected {
+                        protection: Protection::Self_(Reason::CloudFile)
+                    })
+                ),
+                "{p:?}: {:?}",
+                at(&r, p).blocked
+            );
+        }
+        assert_eq!(member_names(&r), ["old.txt"]);
+    }
+
+    /// Audit 5 (and the T1 promise): over a mixed fixture, a folder row is blocked for a
+    /// protection reason exactly when `check_item`, re-reading the disk, refuses it.
+    #[test]
+    fn t5_audit_5_blocked_matches_check_item() {
+        use crate::core::protect::{check_item, ItemSnapshot};
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        write_file(&root.join(r"plain\a.bin"), 10);
+        write_file(&root.join(r"keys\deep\id_rsa"), 10);
+        write_file(&root.join(r"vault\db.kdbx"), 10);
+        write_file(&root.join(r"proj\package.json"), 10);
+        write_file(&root.join(r"proj\node_modules\pkg\cert.pfx"), 10);
+        write_file(&root.join(r"proj\node_modules\pkg\i.js"), 10);
+        write_file(&root.join(r"dot\.ssh\config"), 10);
+        write_file(&root.join(r"cloudy\inner\x.bin"), 10);
+        write_file(&home.join(r"AppData\Local\Temp\t.txt"), 10);
+        let _c = crate::core::testzone::offline(&root.join(r"cloudy\inner"));
+        let c = rules_cfg(root, &home, 1);
+        let r = run(&c);
+        let ctx = c.protect.as_deref().unwrap();
+        let stops = c.rules.as_deref().unwrap();
+
+        let mut checked = 0;
+        for n in r.nodes.iter().filter(|n| n.kind == NodeKind::Folder) {
+            let blocked = matches!(
+                n.blocked,
+                Some(
+                    Blocked::Protected { .. }
+                        | Blocked::ProtectionUnresolved { .. }
+                        | Blocked::SyncDetectionFailed
+                )
+            );
+            let snap = ItemSnapshot {
+                is_dir: true,
+                protection: Default::default(),
+                below_stop_folder: false,
+            };
+            let refused = check_item(ctx, Path::new(&n.path), &snap, stops).is_err();
+            assert_eq!(blocked, refused, "{}: blocked {:?}", n.path, n.blocked);
+            checked += 1;
+        }
+        assert!(checked >= 12, "{checked}");
+    }
+
+    /// Audit 6: a small folder holding something protected keeps its row when a group forms,
+    /// so 건드리면 안 됨 does not depend on how many projects exist.
+    #[test]
+    fn t5_audit_6_protected_ancestor_keeps_its_column() {
+        let mut columns = Vec::new();
+        for second in [false, true] {
+            let fx = fixture();
+            let root = fx.path();
+            let home = root.join("home");
+            let a = root.join(r"a\proj");
+            write_file(&a.join("package.json"), 10);
+            write_file(&a.join("db.kdbx"), 5000);
+            write_file(&a.join(r"node_modules\i.js"), 100);
+            if second {
+                let b = root.join(r"b\proj");
+                write_file(&b.join("package.json"), 10);
+                write_file(&b.join(r"node_modules\i.js"), 100);
+            }
+            let r = run(&rules_cfg(root, &home, GIB));
+            assert!(at(&r, &a).in_tree);
+            let dnt = r
+                .summary
+                .categories
+                .iter()
+                .find(|t| t.category == Category::DoNotTouch)
+                .unwrap();
+            columns.push((dnt.bytes, dnt.blocked.iter().map(|b| b.bytes).sum::<u64>()));
+            assert_bytes_add_up(&r);
+        }
+        assert_eq!(columns[0], columns[1]);
+        assert_eq!(columns[0].0, 5010);
+    }
+
+    /// Audit 7: without a verdict nothing is selectable, and no row gives a target.
+    #[test]
+    fn t5_audit_7_no_verdict_means_not_selectable() {
+        let fx = fixture();
+        let root = fx.path();
+        write_file(&root.join(r"big\a.bin"), 3000);
+        write_file(&root.join("loose.bin"), 10);
+        let mut c = cfg(root);
+        c.threshold = 1000;
+        let r = run(&c);
+        assert!(r.nodes.len() >= 3);
+        for n in &r.nodes {
+            assert!(n.blocked.is_some(), "{} ({})", n.path, n.name);
+            assert!(r.targets(n.id).is_err());
+        }
+    }
 }
 
 /// Relative path, parent's relative path, `tree_bytes`, `partial`, `tag`.

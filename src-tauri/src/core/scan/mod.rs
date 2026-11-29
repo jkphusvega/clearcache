@@ -56,6 +56,9 @@ pub struct ExtBytes {
 pub struct FlatNode {
     pub id: u32,
     pub parent_id: Option<u32>,
+    /// Shown in the path column. Rest and virtual rows carry their parent folder's path, so it
+    /// is never what an operation acts on: selection, accounting and quarantine get their
+    /// targets from `ScanResult::targets` (T5 audit 1).
     pub path: String,
     pub name: String,
     pub logical_bytes: Option<u64>,
@@ -85,7 +88,8 @@ pub struct FlatNode {
     pub verdict: Option<Verdict>,
     /// Which of the five columns this row counts in (D15). Only end rows are summed.
     pub category: Option<Category>,
-    /// Why the row cannot be selected; `None` when it can.
+    /// Why the row cannot be selected; `None` only for a judged row that can be. A row without
+    /// a verdict is `NotJudged` (T5 audit 7).
     pub blocked: Option<tree::Blocked>,
     /// Rest and virtual rows: how many items they stand for.
     pub item_count: Option<u32>,
@@ -372,6 +376,12 @@ pub fn accounting_phase(
 }
 
 impl ScanResult {
+    /// The paths an operation on row `id` acts on, or why it cannot. Selection, accounting and
+    /// quarantine take their targets only from here, never from `FlatNode::path` (T5 audit 1).
+    pub fn targets(&self, id: u32) -> Result<Vec<PathBuf>, tree::Blocked> {
+        tree::targets(&self.nodes, &self.temp_members, id)
+    }
+
     pub fn apply(&mut self, u: &AccountingUpdate) {
         if let Some(n) = self.nodes.get_mut(u.node_id as usize) {
             n.exclusive_bytes = Some(u.exclusive_bytes);
