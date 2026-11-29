@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Tooltip } from "./Tooltip";
-import { CategoryStrip } from "./CategoryStrip";
+import { CategoryStrip, FilterBanner } from "./CategoryStrip";
 import { FolderTree } from "./FolderTree";
 import { makeNode, makeVerdict } from "../lib/testNodes";
 import type { CategoryTotal, FlatNode, RuleGroup } from "../types";
@@ -221,5 +221,56 @@ describe("FolderTree group paging (4-1, D14)", () => {
     await user.click(screen.getByRole("button", { name: "나머지 50개 중 50개 더 보기" }));
     expect(boxes()).toHaveLength(450);
     expect(screen.queryByRole("button", { name: /더 보기/ })).toBeNull();
+  });
+});
+
+describe("filter emphasis (사용자 2026-11-29)", () => {
+  it("a click does not leave the tooltip open over the table", async () => {
+    const user = userEvent.setup();
+    render(
+      <Tooltip content="설명">
+        <button type="button">칸</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button", { name: "칸" });
+    const tip = document.getElementById(button.getAttribute("aria-describedby")!)!;
+    await user.click(button); // the pointer is still over it
+    expect(document.activeElement).toBe(button);
+    expect(tip.hidden).toBe(true);
+  });
+
+  it("rows picked by the filter are marked; their ancestors are context only", () => {
+    const nodes = [
+      makeNode({ id: 0, parent_id: null, name: "root", tree_bytes: 300, category: "needs_review" }),
+      makeNode({ id: 1, name: "WinSxS", tree_bytes: 200, category: "official_tool" }),
+      makeNode({ id: 2, name: "docs", tree_bytes: 100, category: "needs_review" }),
+    ];
+    render(
+      <FolderTree
+        nodes={nodes}
+        groups={[]}
+        expanded={new Set([0])}
+        onToggle={() => {}}
+        openGroups={new Set()}
+        onToggleGroup={() => {}}
+        sort="size"
+        onSort={() => {}}
+        filter="official_tool"
+        rulesFailed={false}
+      />,
+    );
+    const marked = document.querySelectorAll('tr[data-match="true"]');
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toContain("WinSxS");
+    expect(screen.queryAllByText("docs")).toHaveLength(0);
+  });
+
+  it("the banner names the column and leads back to everything", async () => {
+    const user = userEvent.setup();
+    const onClear = vi.fn();
+    render(<FilterBanner category="official_tool" bytes={31 * GIB} rows={5} readOnly={false} onClear={onClear} />);
+    expect(screen.getByRole("status").textContent).toContain("'공식 도구'만 보는 중 · 31.0 GB · 5개 항목");
+    await user.click(screen.getByRole("button", { name: "전체 보기" }));
+    expect(onClear).toHaveBeenCalledOnce();
   });
 });

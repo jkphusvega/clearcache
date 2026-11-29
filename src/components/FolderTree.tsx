@@ -12,6 +12,7 @@ import { Chip, VerdictCell } from "./GradeBadge";
 import { PathText } from "./PathText";
 import { Tooltip } from "./Tooltip";
 import { useMedia } from "../lib/useMedia";
+import { CATEGORY_STYLE } from "../lib/categoryStyle";
 
 interface Props {
   nodes: FlatNode[];
@@ -134,14 +135,22 @@ interface RowProps {
   name: ReactNode;
   verdict: ReactNode;
   context?: boolean;
+  /** Filter view: the column this row was picked for (stripe and tint, 사용자 2026-11-29). */
+  accent?: Category;
+  /** Filter view is on: every row keeps a stripe's width so the columns line up. */
+  filtering?: boolean;
 }
 
-function Row({ node, path, depth, toggle, name, verdict, context }: RowProps) {
+function Row({ node, path, depth, toggle, name, verdict, context, accent, filtering }: RowProps) {
   const rest = node.kind === "rest";
   const cols = useContext(ColumnsContext);
+  const style = accent ? CATEGORY_STYLE[accent] : null;
   return (
-    <tr className={`border-t border-line-subtle align-top hover:bg-row-hover ${context ? "text-fg-muted" : ""}`}>
-      <td className="px-3 py-2">
+    <tr
+      data-match={accent ? "true" : undefined}
+      className={`border-t border-line-subtle align-top ${style ? style.tint : "hover:bg-row-hover"} ${context ? "text-fg-muted opacity-70" : ""}`}
+    >
+      <td className={`px-3 py-2 ${filtering ? `border-l-4 ${style ? style.stripe : "border-l-transparent"}` : ""}`}>
         {rest ? (
           <Tooltip content={reasonOf(node)}>
             <span className="inline-block w-3.5 text-center text-fg-muted" aria-label={reasonOf(node)}>
@@ -299,7 +308,16 @@ export function FolderTree({
               ? members
                   .slice(0, shown.get(group.id) ?? MEMBER_PAGE)
                   .map((m) => (
-                    <Row key={`g${group.id}-${m.id}`} node={m} path={m.path} depth={1} name={nameOf(m, false, true)} verdict={verdictOf(m)} />
+                    <Row
+                      key={`g${group.id}-${m.id}`}
+                      node={m}
+                      path={m.path}
+                      depth={1}
+                      name={nameOf(m, filter != null, true)}
+                      verdict={verdictOf(m)}
+                      accent={filter ?? undefined}
+                      filtering={filter != null}
+                    />
                   ))
               : []),
             ...(open && members.length > (shown.get(group.id) ?? MEMBER_PAGE)
@@ -323,6 +341,8 @@ export function FolderTree({
             path={pathOf(node)}
             depth={depth}
             context={context}
+            accent={filter != null && !context ? filter : undefined}
+            filtering={filter != null}
             toggle={hasChildren ? { open: expanded.has(node.id), onClick: () => onToggle(node.id) } : undefined}
             name={nameOf(node, filter != null && !context)}
             verdict={verdictOf(node)}

@@ -24,6 +24,19 @@ interface Props {
 
 const WIDTH = 320;
 
+// Whether the last input was a pointer. Focus that follows a click does not open a tooltip;
+// focus that follows a key (Tab) does.
+let pointerLast = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", () => (pointerLast = true), true);
+  window.addEventListener("mousedown", () => (pointerLast = true), true);
+  window.addEventListener("keydown", () => (pointerLast = false), true);
+}
+
+function keyboardFocus(): boolean {
+  return !pointerLast;
+}
+
 export function Tooltip({ content, children, block = false }: Props) {
   const id = useId();
   const wrap = useRef<HTMLSpanElement>(null);
@@ -62,8 +75,13 @@ export function Tooltip({ content, children, block = false }: Props) {
       className={block ? "block min-w-0" : "inline-flex min-w-0"}
       onMouseEnter={show}
       onMouseLeave={hide}
-      onFocus={show}
+      onFocus={() => {
+        // Keyboard focus only: a click also focuses the button, and the tooltip would then stay
+        // open over the table after the pointer has left.
+        if (keyboardFocus()) show();
+      }}
       onBlur={hide}
+      onMouseDown={hide}
     >
       {target}
       {createPortal(

@@ -76,13 +76,17 @@
   --color-chip-fg: var(--color-slate-700);
   --color-chip-bg: var(--color-slate-200);
 
-  /* 요약 띠 비율 막대 (1A): 초록 = 바로 정리, 주황 = 확인 필요, 회색 = 나머지 */
+  /* 요약 띠의 칸 색 (1A): 초록 = 바로 정리, 주황 = 확인 필요, 회색 = 나머지.
+     회색 셋은 명도를 벌리고, 건드리면 안 됨은 빗금으로 한 번 더 구분한다.
+     막대·칸 점·필터 행의 왼쪽 줄이 같은 색을 쓴다. tint는 필터로 고른 행의 바탕. */
   --color-strip-clean: var(--color-emerald-600);
   --color-strip-review: var(--color-amber-500);
-  --color-strip-official: var(--color-slate-400);
+  --color-strip-official: var(--color-slate-500);
   --color-strip-uninstall: var(--color-slate-300);
-  --color-strip-protected: var(--color-slate-600);
-  --color-strip-selected: var(--color-slate-900);
+  --color-strip-protected: var(--color-slate-700);
+  --color-strip-clean-tint: var(--color-emerald-50);
+  --color-strip-review-tint: var(--color-amber-50);
+  --color-strip-neutral-tint: var(--color-slate-50);
 
   /* 포커스 테두리 (6A) */
   --color-focus: var(--color-slate-900);

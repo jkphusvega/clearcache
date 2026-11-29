@@ -1,7 +1,7 @@
 // Pick a target, scan, show the verdicts (M3a): the summary strip, rule groups and the ≥1 GB
 // tree. Accounting fills the size column afterwards (D13). The UI sends only target ids to
 // Rust; it never holds a path it could send back.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, makeChannel } from "./lib/backend";
 import type { Category, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
@@ -9,7 +9,8 @@ import { TargetPicker } from "./components/TargetPicker";
 import { ProgressBar } from "./components/ProgressBar";
 import { FolderTree } from "./components/FolderTree";
 import { Summary } from "./components/Summary";
-import { CategoryStrip } from "./components/CategoryStrip";
+import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
+import { endRowIds } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
 
@@ -98,6 +99,12 @@ function App() {
   const toggleGroup = (id: number) => setOpenGroups((prev) => flip(prev, id));
 
   const busy = phase === "walking" || phase === "accounting";
+  // End rows of the filtered column: what the banner counts (tree rows and group-only members).
+  const filterRows = useMemo(() => {
+    if (!result || !filter) return 0;
+    const ends = endRowIds(result.nodes);
+    return result.nodes.filter((n) => ends.has(n.id) && n.category === filter).length;
+  }, [result, filter]);
   const target = targets.find((t) => t.id === selected);
   const expectedBytes =
     target?.total_bytes != null && target.free_bytes != null ? target.total_bytes - target.free_bytes : null;
@@ -150,6 +157,15 @@ function App() {
           <div className="mb-4 rounded-md border border-error-border bg-error-bg px-3 py-2 text-sm text-error-fg">{error}</div>
         )}
         {result?.summary.rules_failed && <Notice>{RULES_FAILED_LINE}</Notice>}
+        {result && filter && (
+          <FilterBanner
+            category={filter}
+            bytes={result.summary.categories.find((c) => c.category === filter)?.bytes ?? 0}
+            rows={filterRows}
+            readOnly={result.nodes[0]?.read_only_volume ?? false}
+            onClear={() => setFilter(null)}
+          />
+        )}
         {result?.summary.sync_root_detection.all_failed && <Notice>{SYNC_FAILED_LINE}</Notice>}
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
           {result ? (
