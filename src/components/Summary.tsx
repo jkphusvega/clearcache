@@ -8,8 +8,8 @@ const UNACCOUNTED_TOOLTIP =
 function Item({ label, children, title }: { label: string; children: React.ReactNode; title?: string }) {
   return (
     <div title={title}>
-      <span className="text-slate-400">{label} </span>
-      <span className="tabular-nums text-slate-700">{children}</span>
+      <span className="text-fg-faint">{label} </span>
+      <span className="tabular-nums text-fg-body">{children}</span>
     </div>
   );
 }
@@ -26,10 +26,10 @@ export function Summary({ summary }: { summary: ScanSummary }) {
   const failedSources = summary.sync_root_detection.sources.filter((s) => s.error);
 
   return (
-    <footer className="border-t border-slate-200 bg-white px-6 py-2.5 text-xs">
+    <footer className="border-t border-line bg-surface px-6 py-2.5 text-xs">
       {summary.sync_root_detection.partial_failure && (
         <div
-          className="mb-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-800"
+          className="mb-2 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-warn-fg"
           title={failedSources.map((s) => `${s.source}: ${s.error}`).join("\n")}
         >
           동기화 폴더 감지 일부 실패

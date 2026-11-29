@@ -1,1 +1,81 @@
 @import "tailwindcss";
+
+/*
+ * 의미 색 토큰 (DESIGN.md "색 토큰", 디자인 리뷰 5B).
+ * 컴포넌트는 Tailwind 기본 색 클래스(text-slate-500 등)를 직접 쓰지 않고 이 토큰만 쓴다
+ * (src/lib/designTokens.test.ts가 지킨다). 값은 Tailwind 팔레트 변수를 가리킨다.
+ * 다크 모드는 M6에서 이 토큰들의 값만 바꿔 넣는다.
+ */
+@theme {
+  /* 바탕 */
+  --color-canvas: var(--color-slate-50);
+  --color-surface: var(--color-white);
+  --color-surface-sunken: var(--color-slate-100);
+  --color-row-hover: var(--color-slate-50);
+  --color-control-hover: var(--color-slate-100);
+  --color-icon-hover: var(--color-slate-200);
+
+  /* 글자 */
+  --color-fg: var(--color-slate-900);
+  --color-fg-strong: var(--color-slate-800);
+  --color-fg-body: var(--color-slate-700);
+  --color-fg-secondary: var(--color-slate-600);
+  --color-fg-muted: var(--color-slate-500);
+  --color-fg-faint: var(--color-slate-400);
+  --color-fg-on-primary: var(--color-white);
+
+  /* 선 */
+  --color-line: var(--color-slate-200);
+  --color-line-subtle: var(--color-slate-100);
+  --color-line-control: var(--color-slate-300);
+
+  /* 주 버튼 */
+  --color-primary: var(--color-slate-900);
+  --color-primary-hover: var(--color-slate-700);
+  --color-primary-disabled: var(--color-slate-300);
+
+  /* 막대 */
+  --color-track: var(--color-slate-200);
+  --color-meter: var(--color-slate-500);
+
+  /* 초록 = 확보·안전 */
+  --color-reclaim: var(--color-emerald-700);
+
+  /* 파랑 = 계산 중·클라우드 (다른 뜻에는 쓰지 않는다) */
+  --color-busy: var(--color-sky-700);
+  --color-busy-fill: var(--color-sky-600);
+  --color-cloud: var(--color-sky-500);
+
+  /* 주황 = 주의·일부 측정 */
+  --color-partial: var(--color-amber-700);
+  --color-warn-fg: var(--color-amber-800);
+  --color-warn-bg: var(--color-amber-50);
+  --color-warn-border: var(--color-amber-300);
+
+  /* 빨강 = 오류만 */
+  --color-error-fg: var(--color-red-800);
+  --color-error-bg: var(--color-red-50);
+  --color-error-border: var(--color-red-200);
+
+  /* 확장자 태그 */
+  --color-tag-fg: var(--color-slate-600);
+  --color-tag-bg: var(--color-slate-100);
+
+  /* 등급 배지와 작은 칩 (디자인 리뷰 4A, T7에서 씀) */
+  --color-badge-safe-fg: var(--color-emerald-800);
+  --color-badge-safe-bg: var(--color-emerald-50);
+  --color-badge-likely-fg: var(--color-emerald-800);
+  --color-badge-likely-bg: var(--color-white);
+  --color-badge-likely-border: var(--color-emerald-300);
+  --color-badge-unknown-fg: var(--color-slate-700);
+  --color-badge-unknown-bg: var(--color-slate-100);
+  --color-badge-userdata-fg: var(--color-amber-800);
+  --color-badge-userdata-bg: var(--color-amber-50);
+  --color-protected-fg: var(--color-slate-600);
+  --color-protected-bg: var(--color-white);
+  --color-chip-fg: var(--color-slate-700);
+  --color-chip-bg: var(--color-slate-200);
+
+  /* 포커스 테두리 (6A, T7에서 씀) */
+  --color-focus: var(--color-slate-900);
+}

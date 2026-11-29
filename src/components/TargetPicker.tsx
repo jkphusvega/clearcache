@@ -26,7 +26,7 @@ export function TargetPicker({ targets, selected, disabled, onSelect }: Props) {
       </label>
       <select
         id="target"
-        className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm shadow-sm disabled:bg-slate-100 disabled:text-slate-400"
+        className="rounded-md border border-line-control bg-surface px-2.5 py-1.5 text-sm shadow-sm disabled:bg-surface-sunken disabled:text-fg-faint"
         value={selected}
         disabled={disabled || targets.length === 0}
         onChange={(e) => onSelect(e.target.value)}
@@ -38,11 +38,11 @@ export function TargetPicker({ targets, selected, disabled, onSelect }: Props) {
         ))}
       </select>
       {current && (
-        <div className="min-w-0 text-xs text-slate-500">
+        <div className="min-w-0 text-xs text-fg-muted">
           <div className="truncate">{capacity(current)}</div>
           {usedRatio != null && (
-            <div className="mt-1 h-1.5 w-40 overflow-hidden rounded-full bg-slate-200">
-              <div className="h-full rounded-full bg-slate-500" style={{ width: `${Math.round(usedRatio * 100)}%` }} />
+            <div className="mt-1 h-1.5 w-40 overflow-hidden rounded-full bg-track">
+              <div className="h-full rounded-full bg-meter" style={{ width: `${Math.round(usedRatio * 100)}%` }} />
             </div>
           )}
         </div>

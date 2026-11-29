@@ -93,11 +93,11 @@ function App() {
     target?.total_bytes != null && target.free_bytes != null ? target.total_bytes - target.free_bytes : null;
 
   return (
-    <div className="flex h-screen flex-col bg-slate-50 text-slate-900">
-      <header className="flex items-center justify-between gap-6 border-b border-slate-200 bg-white px-6 py-3">
+    <div className="flex h-screen flex-col bg-canvas text-fg">
+      <header className="flex items-center justify-between gap-6 border-b border-line bg-surface px-6 py-3">
         <div className="shrink-0">
           <h1 className="text-lg font-semibold tracking-tight">ClearCache</h1>
-          <p className="text-xs text-slate-500">큰 폴더를 찾아 지워도 되는지 판정하고, 고른 것만 격리합니다.</p>
+          <p className="text-xs text-fg-muted">큰 폴더를 찾아 지워도 되는지 판정하고, 고른 것만 격리합니다.</p>
         </div>
         <div className="flex min-w-0 items-center gap-3">
           <TargetPicker targets={targets} selected={selected} disabled={busy} onSelect={setSelected} />
@@ -105,7 +105,7 @@ function App() {
             <button
               type="button"
               onClick={cancel}
-              className="shrink-0 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100"
+              className="shrink-0 rounded-md border border-line-control bg-surface px-3.5 py-1.5 text-sm font-medium text-fg-body hover:bg-control-hover"
             >
               취소
             </button>
@@ -114,7 +114,7 @@ function App() {
               type="button"
               onClick={start}
               disabled={targets.length === 0}
-              className="shrink-0 rounded-md bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-slate-700 disabled:bg-slate-300"
+              className="shrink-0 rounded-md bg-primary px-3.5 py-1.5 text-sm font-medium text-fg-on-primary hover:bg-primary-hover disabled:bg-primary-disabled"
             >
               스캔
             </button>
@@ -126,13 +126,13 @@ function App() {
 
       <main className="min-h-0 flex-1 overflow-auto p-6">
         {error && (
-          <div className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div>
+          <div className="mb-4 rounded-md border border-error-border bg-error-bg px-3 py-2 text-sm text-error-fg">{error}</div>
         )}
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-lg border border-line bg-surface">
           {result ? (
             <FolderTree nodes={result.nodes} expanded={expanded} onToggle={toggle} />
           ) : (
-            <div className="px-3 py-16 text-center text-sm text-slate-400">
+            <div className="px-3 py-16 text-center text-sm text-fg-faint">
               {phase === "walking"
                 ? "스캔 중입니다…"
                 : phase === "cancelled"
