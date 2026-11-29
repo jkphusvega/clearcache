@@ -56,9 +56,9 @@ pub struct ExtBytes {
 pub struct FlatNode {
     pub id: u32,
     pub parent_id: Option<u32>,
-    /// Shown in the path column. Rest and virtual rows carry their parent folder's path, so it
-    /// is never what an operation acts on: selection, accounting and quarantine get their
-    /// targets from `ScanResult::targets` (T5 audit 1).
+    /// The item's own path. Empty for rest and virtual rows, which stand for several items (the
+    /// screen shows their parent's path). Selection, accounting and quarantine get their targets
+    /// from `ScanResult::targets`, never from here (T5 audit 1).
     pub path: String,
     pub name: String,
     pub logical_bytes: Option<u64>,

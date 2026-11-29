@@ -593,6 +593,11 @@ fn audit2_d1_node_paths_are_plain() {
     let (r, _) = walk_only(&cfg(root));
     assert!(r.nodes.len() > 1, "{:?}", r.nodes);
     for n in &r.nodes {
+        // Rest rows have no path of their own (T5 fix review).
+        if n.kind == tree::NodeKind::Rest {
+            assert!(n.path.is_empty(), "{}", n.path);
+            continue;
+        }
         assert!(!n.path.starts_with(r"\\?\"), "{}", n.path);
         assert!(Path::new(&n.path).starts_with(root), "{}", n.path);
     }
@@ -1535,11 +1540,29 @@ mod t5 {
         write_file(&temp.join("in-use-recent.log"), 100);
         let npm = home.join(r"AppData\Local\npm-cache");
         write_file(&npm.join("index"), 300);
-        let r = run(&rules_cfg(root, &home, GIB));
+        let c = rules_cfg(root, &home, GIB);
+        let r = run(&c);
 
         let virt = virtual_row(&r);
-        assert_eq!(Path::new(&virt.path), temp, "the path column shows Temp");
         assert_eq!(virt.blocked, None);
+        // The row has no path to mistake for its target: an empty path is refused outright.
+        assert!(virt.path.is_empty());
+        let snap = crate::core::protect::ItemSnapshot {
+            is_dir: true,
+            protection: Default::default(),
+            below_stop_folder: false,
+        };
+        assert_eq!(
+            crate::core::protect::check_item(
+                c.protect.as_deref().unwrap(),
+                Path::new(&virt.path),
+                &snap,
+                c.rules.as_deref().unwrap()
+            ),
+            Err(crate::core::protect::Refusal::Protected {
+                protection: Protection::Self_(Reason::Unresolved)
+            })
+        );
         assert_eq!(r.targets(virt.id), Ok(vec![temp.join("old.txt")]));
         let temp_row = at(&r, &temp);
         assert_eq!(r.targets(temp_row.id), Err(Blocked::ContentsOnly));

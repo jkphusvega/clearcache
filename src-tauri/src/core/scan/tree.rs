@@ -25,7 +25,7 @@ use crate::core::rules::{
 
 pub const REST_NAME: &str = "1 GB 미만 폴더와 파일";
 pub const TEMP_OLD_NAME: &str = "7일 넘게 쓰이지 않은 항목";
-pub const TEMP_REST_NAME: &str = "7일 이내이거나 보호 대상을 품은 항목";
+pub const TEMP_REST_NAME: &str = "7일 이내이거나 고를 수 없는 항목";
 pub const TEMP_OLD_REASON: &str = "7일 넘게 만들거나 고친 적이 없는 임시 파일";
 
 /// 100 ns per second, for FILETIME arithmetic.
@@ -243,8 +243,13 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                 }
                 virtual_verdicts[i] = Some(v);
             }
-            nodes[i].blocked =
-                blocked_for(&nodes[i], Some(ctx), input.read_only_volume, contents_only);
+            nodes[i].blocked = blocked_for(
+                &nodes[i],
+                &nodes[i].path,
+                Some(ctx),
+                input.read_only_volume,
+                contents_only,
+            );
         }
     }
 
@@ -371,7 +376,15 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                 if let Some(v) = virtual_verdicts[i].take() {
                     row.category = Some(v.category());
                     row.verdict = Some(v);
-                    row.blocked = blocked_for(&row, input.ctx, input.read_only_volume, false);
+                    // The row has no path of its own; Temp's location decides sync and
+                    // unresolved blocks.
+                    row.blocked = blocked_for(
+                        &row,
+                        &nodes[i].path,
+                        input.ctx,
+                        input.read_only_volume,
+                        false,
+                    );
                 }
                 extras.push(Extra {
                     node: row,
@@ -552,12 +565,16 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
     }
 }
 
-/// A rest or virtual row under `parent`: same path, its own size and item count.
+/// A rest or virtual row under `parent`: its own size and item count, and no path. Such a row
+/// stands for several items, so a path would only be its parent's, and anything that mistook
+/// it for the target would act on the whole parent (T5 fix review, 사용자 2026-11-29). An empty
+/// path cannot be resolved, so it is refused wherever it ends up. The screen shows the
+/// parent's path.
 fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: usize) -> FlatNode {
     FlatNode {
         id: 0,
         parent_id: None,
-        path: parent.path.clone(),
+        path: String::new(),
         name: format!("{label} ({count}개)"),
         logical_bytes: Some(bytes),
         files: None,
@@ -587,9 +604,11 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
 }
 
 /// Why a row cannot be selected, in the order the reasons are checked (D11, D13, Q2, 7B).
-/// `contents_only`: the folder's rule takes only old items inside it (Temp).
+/// `contents_only`: the folder's rule takes only old items inside it (Temp). `path`: where the
+/// row's items are (a virtual row's is its Temp folder's).
 fn blocked_for(
     x: &FlatNode,
+    path: &str,
     ctx: Option<&ProtectContext>,
     read_only: bool,
     contents_only: bool,
@@ -612,7 +631,7 @@ fn blocked_for(
     let Some(ctx) = ctx else {
         return Some(Blocked::NotJudged);
     };
-    let Some(canon) = CanonPath::new(Path::new(&x.path)) else {
+    let Some(canon) = CanonPath::new(Path::new(path)) else {
         return Some(Blocked::Protected {
             protection: Protection::Self_(Reason::Unresolved),
         });
