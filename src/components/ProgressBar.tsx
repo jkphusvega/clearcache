@@ -30,9 +30,8 @@ export function ProgressBar({ progress, expectedBytes }: Props) {
           <div className="h-full w-1/3 animate-pulse rounded-full bg-busy-fill" />
         )}
       </div>
-      <div className="mt-1 truncate text-fg-faint" title={progress.current}>
-        {progress.current || " "}
-      </div>
+      {/* The current folder changes many times a second: a tooltip would only flicker. */}
+      <div className="mt-1 truncate text-fg-muted">{progress.current || " "}</div>
     </div>
   );
 }

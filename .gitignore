@@ -25,3 +25,6 @@ dist-ssr
 
 # Tauri / Rust (also covered by src-tauri/.gitignore)
 src-tauri/target
+
+# Saved scan result for screen review on the dev server (src/lib/devMock.ts)
+public/dev-scan.json

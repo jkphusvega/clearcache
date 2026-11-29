@@ -22,6 +22,85 @@ export interface ExtBytes {
   bytes: number;
 }
 
+export type Grade = "safe" | "likely_safe" | "user_data" | "unknown";
+export type Action = "quarantine" | "official_tool" | "uninstall_app" | "explain_only";
+export type VerdictSource = "safety" | "rule" | "none";
+export type Category = "clean_now" | "needs_review" | "official_tool" | "uninstall_app" | "do_not_touch";
+export type NodeKind = "folder" | "file" | "rest" | "virtual";
+
+/** protect.rs `Reason` (tag = "kind"). */
+export type Reason =
+  | { kind: "system" }
+  | { kind: "quarantine" }
+  | { kind: "credential_path" }
+  | { kind: "credential_dir"; name: string }
+  | { kind: "credential_file"; name: string }
+  | { kind: "sync_root" }
+  | { kind: "cloud_file" }
+  | { kind: "reparse" }
+  | { kind: "virtual_disk" }
+  | { kind: "drive_root" }
+  | { kind: "user_folder_root" }
+  | { kind: "unresolved" }
+  | { kind: "unreadable" };
+
+/** protect.rs `Protection`: the item itself, or something inside it. */
+export interface Protection {
+  scope: "self" | "contains";
+  reason: Reason;
+}
+
+export interface Protections {
+  self: Reason[];
+  contains: Reason[];
+}
+
+export interface Verdict {
+  grade: Grade;
+  action: Action;
+  /** One line shown under the badge. */
+  reason: string;
+  source: VerdictSource;
+  rule_id: string | null;
+  protection: Protection | null;
+  protections: Protections;
+}
+
+/** scan/tree.rs `Blocked` (tag = "kind"): why a row cannot be selected. */
+export type Blocked =
+  | { kind: "protected"; protection: Protection }
+  | { kind: "protection_unresolved"; what: string }
+  | { kind: "sync_detection_failed" }
+  | { kind: "read_only_volume" }
+  | { kind: "not_quarantine"; action: Action }
+  | { kind: "contents_only" }
+  | { kind: "small_items" }
+  | { kind: "not_judged" };
+
+export type BlockedGroup = "protected" | "sync_detection_failed" | "read_only" | "other";
+
+export interface RuleGroup {
+  id: number;
+  rule_id: string;
+  name: string;
+  count: number;
+  tree_bytes: number;
+  /** Node ids, largest first. */
+  members: number[];
+  category: Category | null;
+}
+
+export interface CategoryTotal {
+  category: Category;
+  bytes: number;
+  blocked: { group: BlockedGroup; bytes: number }[];
+}
+
+export interface Unresolved {
+  what: string;
+  everywhere: boolean;
+}
+
 export interface FlatNode {
   id: number;
   parent_id: number | null;
@@ -44,6 +123,20 @@ export interface FlatNode {
   is_link: boolean;
   in_sync_root: boolean;
   read_only_volume: boolean;
+  kind: NodeKind;
+  /** Size at scan time; never changed by accounting. The strip, shares and order use it (D6). */
+  tree_bytes: number;
+  /** false: a group member shown only in its group (1B). */
+  in_tree: boolean;
+  rule_id: string | null;
+  group_id: number | null;
+  verdict: Verdict | null;
+  /** The column this row counts in; only end rows are summed (D15). */
+  category: Category | null;
+  /** null only for a judged row that can be selected. */
+  blocked: Blocked | null;
+  /** Rest and virtual rows: how many items they stand for. */
+  item_count: number | null;
 }
 
 export interface SourceResult {
@@ -73,6 +166,11 @@ export interface ScanSummary {
   drive_used_bytes: number | null;
   unaccounted_bytes: number | null;
   sync_root_detection: SyncRootDetection;
+  /** The five columns with their blocked part (7D, D24). Empty without rules. */
+  categories: CategoryTotal[];
+  /** The built-in rules failed to load (2B). */
+  rules_failed: string | null;
+  protection_unresolved: Unresolved[];
   threshold_bytes: number;
 }
 
@@ -84,6 +182,7 @@ export interface Skipped {
 export interface ScanResult {
   summary: ScanSummary;
   nodes: FlatNode[];
+  groups: RuleGroup[];
   skipped: Skipped[];
 }
 

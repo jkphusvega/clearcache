@@ -1,29 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { FlatNode } from "../types";
-import { compareSiblings, visibleRows } from "./sortTree";
+import type { Category, FlatNode } from "../types";
+import { compareSiblings, endRowIds, filteredRows, groupViews, topOfCategory, visibleRows } from "./sortTree";
+import { makeNode, makeVerdict } from "./testNodes";
 
 function node(id: number, parent_id: number | null, name: string, logical_bytes: number | null): FlatNode {
-  return {
-    id,
-    parent_id,
-    path: name,
-    name,
-    logical_bytes,
-    files: null,
-    exclusive_bytes: null,
-    shared_bytes: null,
-    unverified_files: 0,
-    accounting: "none",
-    partial: false,
-    skipped_descendants: 0,
-    top_exts: [],
-    last_modified: null,
-    tag: null,
-    is_file: false,
-    is_link: false,
-    in_sync_root: false,
-    read_only_volume: false,
-  };
+  return makeNode({ id, parent_id, path: name, name, logical_bytes, tree_bytes: logical_bytes ?? 0 });
 }
 
 describe("sortTree", () => {
@@ -46,8 +27,8 @@ describe("sortTree", () => {
   });
 
   it("breaks size ties by name", () => {
-    expect(compareSiblings({ name: "b", logical_bytes: 5 }, { name: "a", logical_bytes: 5 })).toBeGreaterThan(0);
-    expect(compareSiblings({ name: "a", logical_bytes: 5 }, { name: "b", logical_bytes: 5 })).toBeLessThan(0);
+    expect(compareSiblings(node(1, 0, "b", 5), node(2, 0, "a", 5))).toBeGreaterThan(0);
+    expect(compareSiblings(node(1, 0, "a", 5), node(2, 0, "b", 5))).toBeLessThan(0);
   });
 
   it("shows children only for expanded nodes and flags hasChildren", () => {
@@ -63,5 +44,92 @@ describe("sortTree", () => {
       ["a1", 2],
       ["b", 1],
     ]);
+  });
+
+  it("leaves group-only members out of the tree (1B)", () => {
+    const nodes = [
+      node(0, null, "root", 100),
+      { ...node(1, 0, "node_modules", 60), in_tree: false, group_id: 0 },
+      node(2, 0, "docs", 40),
+    ];
+    const rows = visibleRows(nodes, new Set([0]));
+    expect(rows.map((r) => r.node.name)).toEqual(["root", "docs"]);
+  });
+
+  it("sorts by scan-time size, not by the size accounting fills in (D6)", () => {
+    const a = { ...node(1, 0, "a", 10), tree_bytes: 90 };
+    const b = { ...node(2, 0, "b", 80), tree_bytes: 20 };
+    const rows = visibleRows([node(0, null, "root", 110), b, a], new Set([0]));
+    expect(rows.map((r) => r.node.name)).toEqual(["root", "a", "b"]);
+  });
+
+  it("puts the Temp virtual row first and rest rows last among siblings", () => {
+    const nodes = [
+      node(0, null, "Temp", 100),
+      { ...node(1, 0, "1 GB 미만 폴더와 파일 (3개)", 70), kind: "rest" as const },
+      node(2, 0, "big", 20),
+      { ...node(3, 0, "7일 넘게 쓰이지 않은 항목 (2개)", 10), kind: "virtual" as const },
+    ];
+    expect(visibleRows(nodes, new Set([0])).map((r) => r.node.id)).toEqual([0, 3, 2, 1]);
+  });
+
+  it("sorts by grade when asked: 안전 first, 보호됨 last (1C)", () => {
+    const v = (grade: "safe" | "unknown" | "user_data", self = false) =>
+      makeVerdict({
+        grade,
+        protection: self ? { scope: "self", reason: { kind: "system" } } : null,
+      });
+    const nodes = [
+      node(0, null, "root", 100),
+      { ...node(1, 0, "win", 50), verdict: v("unknown", true) },
+      { ...node(2, 0, "docs", 30), verdict: v("user_data") },
+      { ...node(3, 0, "cache", 10), verdict: v("safe") },
+      { ...node(4, 0, "misc", 5), verdict: v("unknown") },
+    ];
+    const names = visibleRows(nodes, new Set([0]), "grade").map((r) => r.node.name);
+    expect(names).toEqual(["root", "cache", "misc", "docs", "win"]);
+  });
+
+  it("filter view: bold end rows of the column add up to its total, ancestors are context (1A, D13)", () => {
+    const cat = (c: Category) => ({ category: c });
+    const nodes = [
+      { ...node(0, null, "root", 1000), ...cat("needs_review") },
+      { ...node(1, 0, "AppData", 700), ...cat("needs_review") },
+      { ...node(2, 1, "npm-cache", 400), ...cat("clean_now") },
+      { ...node(3, 1, "rest", 300), kind: "rest" as const, ...cat("needs_review") },
+      { ...node(4, 0, "work", 300), ...cat("needs_review") },
+      { ...node(5, 4, "node_modules", 200), ...cat("clean_now"), group_id: 0 },
+      { ...node(6, 4, "nm-small", 100), ...cat("clean_now"), in_tree: false, group_id: 0 },
+    ];
+    const rows = filteredRows(nodes, "clean_now");
+    expect(rows.map((r) => [r.node.name, r.context])).toEqual([
+      ["root", true],
+      ["AppData", true],
+      ["npm-cache", false],
+      ["work", true],
+      ["node_modules", false],
+    ]);
+    // The group-only member is counted in the group section, so tree + group-only = column.
+    const ends = endRowIds(nodes);
+    const groupOnly = nodes.filter((n) => !n.in_tree && ends.has(n.id) && n.category === "clean_now");
+    const bold = rows.filter((r) => !r.context).reduce((s, r) => s + r.node.tree_bytes, 0);
+    expect(bold + groupOnly.reduce((s, n) => s + n.tree_bytes, 0)).toBe(700);
+    const groups = groupViews(
+      [{ id: 0, rule_id: "node-modules", name: "node_modules", count: 2, tree_bytes: 300, members: [5, 6], category: "clean_now" }],
+      nodes,
+      "needs_review",
+    );
+    expect(groups).toEqual([]);
+  });
+
+  it("names the two largest end rows of a column, never a rest row", () => {
+    const nodes = [
+      node(0, null, "root", 100),
+      { ...node(1, 0, "a", 10), category: "official_tool" as const },
+      { ...node(2, 0, "b", 30), category: "official_tool" as const },
+      { ...node(3, 0, "c", 20), category: "official_tool" as const },
+      { ...node(4, 0, "rest", 40), kind: "rest" as const, category: "official_tool" as const },
+    ];
+    expect(topOfCategory(nodes, "official_tool").map((n) => n.name)).toEqual(["b", "c"]);
   });
 });

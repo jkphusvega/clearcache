@@ -1,6 +1,6 @@
 # M3 계획 (초안): 규칙 DB + 등급 판정 + 시스템 폴더 보호
 
-> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), T4(2026-11-13)·T5·T6(2026-11-29) 완료, T5 감사 9건 반영("T5 감사 반영"), 다음은 T7(M3a 화면).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
+> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), T4(2026-11-13)·T5·T6·T7(2026-11-29) 완료, T5 감사 9건과 수정 검토 반영("T5 감사 반영"), 다음은 T8(M3a 검증, 사용자 PC·노트북).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
 
 > **현재 상태 (2026-10-24): 초안, 범위 질문 Q1~Q5 결정 완료.** 승인 전에 `/plan-design-review`와 `/plan-eng-review`를 거친다. 구현은 시작하지 않았다.
 > - Q1~Q5는 사용자가 결정했다(아래 "결정됨"). 사용자 검토(2026-10-24)의 1~3번은 반영했다(자격 증명 보호 경로의 S2 전파, 모든 `**\` 규칙에 공통 적용하는 앱 설치 위치 제외 목록, 규칙 안 `.git` 비전파). SPEC v1.6에도 반영했다. 4~10번은 미결 U3~U9로 eng 리뷰에서 다룬다.
@@ -761,10 +761,17 @@ eng 리뷰(2026-10-30)의 결정과 Outside Voice 10번(빠진 작업·순서)�
   - Files: `DESIGN.md`, `src/index.css`, `src/components/*`(색 클래스만)
   - Verify: `npm run build`, M2 화면 전후 비교
   - 구현 메모(2026-11-29): 저장소 루트에 `DESIGN.md`(5A: 색의 뜻, 색 토큰 표, 글자, 4A 배지·칩 표, 안내·경고 줄, 툴팁 D22·D6, 모달, 키보드, 문구, 창 너비·경로)를 썼다. `src/index.css`의 `@theme`에 의미 토큰 48개(바탕·글자·선·주 버튼·막대·확보·계산 중·주의·오류·태그, 4A 배지·칩, 포커스)를 두고, 값은 Tailwind 팔레트 변수(`var(--color-slate-500)` 등)를 가리킨다. M2 컴포넌트 5개의 색 클래스 69곳을 토큰으로 바꿨다. 겉모습 비교는 바꾸기 전후 빌드 CSS에서 69쌍 모두 최종 색값(변수를 끝까지 풀어 본 OKLCH 값)과 속성·변형(`hover:`·`disabled:`)이 같은지 스크립트로 맞춰 봤다. 화면을 나란히 보는 비교와 배지 대비 재측정은 T8(검증 5)에서 한다. "보기 전용" 칩은 M2 모양대로 `fg-secondary`(slate-600)를 두고, 4A의 `chip-fg`(slate-700)는 T7에서 칩을 모을 때 쓴다. `fg-faint`(slate-400)가 글자로 쓰인 M2 자리 세 곳(푸터 항목 이름, 빈 표 안내, 진행률 현재 경로)은 대비 4.5:1에 못 미쳐 DESIGN.md에 적고 T7에서 `fg-muted`로 올린다. `src/lib/designTokens.test.ts`가 컴포넌트에 Tailwind 팔레트 클래스나 직접 쓴 색값이 없는지 검사한다(Vitest 27개).
-- [ ] **T7 (P1, human: ~3일 / CC: ~1시간)** — M3a 화면과 테스트: 판정 열·배지(4A), 묶음 구역 표시(1B), 요약 띠·필터·툴팁(1A·7D·D6·D13·D24), 모음 행·Temp 행, 선택 불가 이유와 공용 툴팁·키보드(6A), 창 너비·경로 가운데 줄임(6B), `sortTree` `tree_bytes`(D6). Testing Library·jsdom 추가, 컴포넌트 키보드 테스트는 컴포넌트와 같은 작업에서(Outside Voice 10번)
+- [x] **T7 (P1, human: ~3일 / CC: ~1시간)** — M3a 화면과 테스트: 판정 열·배지(4A), 묶음 구역 표시(1B), 요약 띠·필터·툴팁(1A·7D·D6·D13·D24), 모음 행·Temp 행, 선택 불가 이유와 공용 툴팁·키보드(6A), 창 너비·경로 가운데 줄임(6B), `sortTree` `tree_bytes`(D6). Testing Library·jsdom 추가, 컴포넌트 키보드 테스트는 컴포넌트와 같은 작업에서(Outside Voice 10번)
   - T5 감사 반영: 트리는 `in_tree`·`kind`·`tree_bytes`로 그린다(감사 8: 지금 화면은 `parent_id`만 봐서 묶음 전용 구성원 3,000개가 루트 아래에 보임). 선택 불가 이유에 `not_judged`("판정하지 못해 고를 수 없음")를 더한다(감사 7). 모음 행·가상 행은 `path`가 비어 있으므로 경로 칸에 부모 행의 경로를 보여준다(수정 검토). DESIGN.md의 `fg-faint` 글자 세 곳을 `fg-muted`로(T6 메모).
   - Files: `src/lib/{grade,pathEllipsis,sortTree}.ts`, `src/components/{GradeBadge,RuleGroupRow,CategoryStrip,Tooltip}.tsx`, `src/types.ts`, `package.json`
   - Verify: `npm test`, `npm run build`
+  - 구현 메모(2026-11-29):
+    - 화면 로직: `grade.ts`(배지·출처·칸 이름과 설명·선택 불가 이유 문구, 매핑만), `pathEllipsis.ts`(가운데 줄임), `sortTree.ts`(`in_tree`만 트리, `tree_bytes` 정렬, 가상 행 맨 앞·모음 행 맨 뒤, 등급순, 필터 화면 `filteredRows`, 묶음 `groupViews`, 띠 대표 항목 `topOfCategory`), `useMedia.ts`.
+    - 컴포넌트: `Tooltip`(마우스·키보드 포커스, Esc, `aria-describedby`, 닫혀 있어도 내용은 `hidden`으로 남김), `GradeBadge`(배지·`Chip`·`VerdictCell`), `CategoryStrip`(띠 = 필터, 칸은 `aria-pressed` 버튼, 0 B 칸은 `aria-disabled`, 바로 정리 칸의 "N GB 선택 불가" 칩과 이유별 툴팁, 비율 막대 6px), `PathText`. 묶음 행은 `RuleGroupRow`를 따로 두지 않고 `FolderTree` 안에서 같은 `Row`로 그렸다.
+    - `FolderTree`: 열 순서 체크·이름·경로·크기·확장자·수정일·판정, 규칙 묶음 구역과 폴더 구역, 판정 열 제목 = 등급순 정렬 버튼, 모음 행은 체크박스 대신 "·", 묶음에도 있는 트리 행에 "묶음에도 있음" 칩, 모음·가상 행 경로 칸은 부모 경로. 체크박스는 M3a에서 모두 `role="checkbox"` + `aria-disabled` 요소(이유 툴팁: 막힌 이유, 아니면 "고르기는 다음 단계에서 켭니다"). 1280px 미만 확장자, 1080px 미만 수정일 열을 그리지 않음(`colSpan`도 맞춤). 표 상자가 스크롤 영역이라 제목 줄이 위에 붙음(M2에서는 `overflow-hidden` 때문에 스크롤하면 사라졌음).
+    - 표 위 안내 줄: 내장 규칙 실패, 동기화 감지 전부 실패(2B). 남은 `title` 툴팁은 공용 툴팁으로 바꿈(진행률의 현재 경로는 초마다 바뀌어 툴팁을 뺌). 최소 창 960×600. DESIGN.md의 `fg-faint` 글자 세 곳을 `fg-muted`로, 칩은 `chip-fg`로, 띠 막대 토큰 5개 추가.
+    - 테스트: Vitest 46개(화면 로직 + Testing Library·jsdom 컴포넌트 키보드 테스트 8개: 툴팁 포커스·Esc·hover, 띠 칸 Enter·`aria-pressed`·빈 칸, 막힌 체크박스 포커스·체크 안 됨·이유, 묶음·폴더 구역 순서, 판정 정렬 버튼).
+    - 화면 확인: 개발 서버에서 Tauri 밖일 때만 `public/dev-scan.json`(git 무시)을 읽는 `src/lib/devMock.ts`를 두었다(`backend.ts`, release 빌드에는 들어가지 않음을 `dist`로 확인). TestZone 픽스처를 `scan --root --json`으로 저장해 1280px·1000px, 묶음 펼침, 필터, 툴팁 화면을 찍어 보고 경로 열 폭 계산, 좁은 창의 열 수, 제목 줄 고정을 고쳤다. `--root`는 `%LOCALAPPDATA%` 규칙이 실제 PC 위치를 보므로 픽스처의 npm 캐시·Temp는 "모름"으로 나온다(그래서 Temp 가상 행은 이 화면에서 보지 못했고 Rust 테스트가 지킴). 실제 앱 창 확인은 T8.
 - [ ] **T8 (P1, human: ~2시간 / CC: ~15분)** — M3a 검증: `cargo test`, `cargo clippy`, `npm test`, `npm run build`, 검증 2·3·4-1·5(사용자 PC에서 판정·묶음·띠 확인, 메모리·렌더링 재검토 기준 D14), PC와 노트북에서 `scripts/bench/compare_m2.ps1`(M2 실제 출력 비교, "T5 감사 반영" 절), 사용자 확인 뒤 커밋
 
 ### M3b — 고르기·계산

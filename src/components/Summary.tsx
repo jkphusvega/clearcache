@@ -1,17 +1,19 @@
 import type { ScanSummary } from "../types";
 import { formatBytes, formatDuration } from "../lib/format";
+import { Tooltip } from "./Tooltip";
 
 const UNACCOUNTED_TOOLTIP =
   "드라이브 사용량에서 스캔 합계를 뺀 근사치입니다. 측정하지 않은 시스템 폴더(기타 Windows, ProgramData 등), " +
   "읽지 못한 폴더, 루트 시스템 파일 일부가 여기에 들어갑니다. 하드링크 파일은 스캔 합계에 여러 번 들어가므로 실제보다 작게 보일 수 있습니다.";
 
 function Item({ label, children, title }: { label: string; children: React.ReactNode; title?: string }) {
-  return (
-    <div title={title}>
-      <span className="text-fg-faint">{label} </span>
+  const body = (
+    <div tabIndex={title ? 0 : undefined} className="rounded focus-visible:outline-2 focus-visible:outline-focus">
+      <span className="text-fg-muted">{label} </span>
       <span className="tabular-nums text-fg-body">{children}</span>
     </div>
   );
+  return title ? <Tooltip content={title}>{body}</Tooltip> : body;
 }
 
 export function Summary({ summary }: { summary: ScanSummary }) {
@@ -28,14 +30,13 @@ export function Summary({ summary }: { summary: ScanSummary }) {
   return (
     <footer className="border-t border-line bg-surface px-6 py-2.5 text-xs">
       {summary.sync_root_detection.partial_failure && (
-        <div
-          className="mb-2 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-warn-fg"
-          title={failedSources.map((s) => `${s.source}: ${s.error}`).join("\n")}
-        >
-          동기화 폴더 감지 일부 실패
-          {summary.sync_root_detection.all_failed &&
-            " — 사용자 폴더 안의 확보량은 계산하지 않고 '미검증'으로 둡니다."}
-        </div>
+        <Tooltip content={failedSources.map((s) => `${s.source}: ${s.error}`).join("\n")} block>
+          <div className="mb-2 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-warn-fg">
+            동기화 폴더 감지 일부 실패
+            {summary.sync_root_detection.all_failed &&
+              " — 사용자 폴더 안의 확보량은 계산하지 않고 '미검증'으로 둡니다."}
+          </div>
+        </Tooltip>
       )}
       <div className="flex flex-wrap gap-x-6 gap-y-1">
         <Item label="대상">{summary.root_display}</Item>

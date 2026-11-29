@@ -1,13 +1,17 @@
-// M2: pick a target, scan, show the ≥1 GB tree. Accounting fills the size column afterwards (D13).
-// The UI sends only target ids to Rust; it never holds a path it could send back.
+// Pick a target, scan, show the verdicts (M3a): the summary strip, rule groups and the ≥1 GB
+// tree. Accounting fills the size column afterwards (D13). The UI sends only target ids to
+// Rust; it never holds a path it could send back.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Channel, invoke } from "@tauri-apps/api/core";
-import type { ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
+import { invoke, makeChannel } from "./lib/backend";
+import type { Category, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
 import { TargetPicker } from "./components/TargetPicker";
 import { ProgressBar } from "./components/ProgressBar";
 import { FolderTree } from "./components/FolderTree";
 import { Summary } from "./components/Summary";
+import { CategoryStrip } from "./components/CategoryStrip";
+import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
+import type { SortKey } from "./lib/sortTree";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
 
@@ -19,6 +23,9 @@ function App() {
   const [result, setResult] = useState<ScanResult | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set([0]));
   const [error, setError] = useState<string | null>(null);
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<number>>(new Set());
+  const [sort, setSort] = useState<SortKey>("size");
+  const [filter, setFilter] = useState<Category | null>(null);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
 
@@ -49,9 +56,11 @@ function App() {
     setResult(null);
     setProgress(null);
     setExpanded(new Set([0]));
+    setOpenGroups(new Set());
+    setFilter(null);
     setPhase("walking");
     pending.current = [];
-    const channel = new Channel<ScanEvent>();
+    const channel = makeChannel<ScanEvent>();
     channel.onmessage = onEvent;
     try {
       const summary = await invoke<ScanSummary>("start_scan", { targetId: selected, onEvent: channel });
@@ -79,13 +88,14 @@ function App() {
 
   const cancel = () => invoke("cancel_scan");
 
-  const toggle = (id: number) =>
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const flip = (prev: ReadonlySet<number>, id: number) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  };
+  const toggle = (id: number) => setExpanded((prev) => flip(prev, id));
+  const toggleGroup = (id: number) => setOpenGroups((prev) => flip(prev, id));
 
   const busy = phase === "walking" || phase === "accounting";
   const target = targets.find((t) => t.id === selected);
@@ -124,15 +134,39 @@ function App() {
 
       {busy && <ProgressBar progress={progress} expectedBytes={phase === "walking" ? expectedBytes : null} />}
 
-      <main className="min-h-0 flex-1 overflow-auto p-6">
+      {result && result.summary.categories.length > 0 && (
+        <CategoryStrip
+          categories={result.summary.categories}
+          nodes={result.nodes}
+          total={result.nodes[0]?.tree_bytes ?? 0}
+          readOnly={result.nodes[0]?.read_only_volume ?? false}
+          filter={filter}
+          onFilter={setFilter}
+        />
+      )}
+
+      <main className="flex min-h-0 flex-1 flex-col p-6">
         {error && (
           <div className="mb-4 rounded-md border border-error-border bg-error-bg px-3 py-2 text-sm text-error-fg">{error}</div>
         )}
-        <div className="overflow-hidden rounded-lg border border-line bg-surface">
+        {result?.summary.rules_failed && <Notice>{RULES_FAILED_LINE}</Notice>}
+        {result?.summary.sync_root_detection.all_failed && <Notice>{SYNC_FAILED_LINE}</Notice>}
+        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
           {result ? (
-            <FolderTree nodes={result.nodes} expanded={expanded} onToggle={toggle} />
+            <FolderTree
+              nodes={result.nodes}
+              groups={result.groups}
+              expanded={expanded}
+              onToggle={toggle}
+              openGroups={openGroups}
+              onToggleGroup={toggleGroup}
+              sort={sort}
+              onSort={() => setSort((s) => (s === "size" ? "grade" : "size"))}
+              filter={filter}
+              rulesFailed={result.summary.rules_failed != null}
+            />
           ) : (
-            <div className="px-3 py-16 text-center text-sm text-fg-faint">
+            <div className="px-3 py-16 text-center text-sm text-fg-muted">
               {phase === "walking"
                 ? "스캔 중입니다…"
                 : phase === "cancelled"
@@ -144,6 +178,15 @@ function App() {
       </main>
 
       {result && <Summary summary={result.summary} />}
+    </div>
+  );
+}
+
+/** A warning line above the table: the same place and look as M2's sync warning (DESIGN.md). */
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mb-3 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg" role="status">
+      {children}
     </div>
   );
 }

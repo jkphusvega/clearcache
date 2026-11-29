@@ -1,34 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { FlatNode, ScanResult } from "../types";
 import { applyEvent } from "./scanState";
+import { makeNode, makeResult } from "./testNodes";
 
 function result(): ScanResult {
-  const n = (id: number, accounting: FlatNode["accounting"]): FlatNode => ({
-    id,
-    parent_id: id === 0 ? null : 0,
-    path: `p${id}`,
-    name: `n${id}`,
-    logical_bytes: 100,
-    files: 1,
-    exclusive_bytes: null,
-    shared_bytes: null,
-    unverified_files: 0,
-    accounting,
-    partial: false,
-    skipped_descendants: 0,
-    top_exts: [],
-    last_modified: null,
-    tag: null,
-    is_file: false,
-    is_link: false,
-    in_sync_root: false,
-    read_only_volume: false,
-  });
-  return {
+  const n = (id: number, accounting: FlatNode["accounting"]): FlatNode =>
+    makeNode({ id, parent_id: id === 0 ? null : 0, path: `p${id}`, name: `n${id}`, logical_bytes: 100, accounting });
+  return makeResult([n(0, "none"), n(1, "pending"), n(2, "pending")], {
     summary: { accounting_status: "running", accounting_ms: null } as ScanResult["summary"],
-    nodes: [n(0, "none"), n(1, "pending"), n(2, "pending")],
-    skipped: [],
-  };
+  });
 }
 
 describe("applyEvent", () => {

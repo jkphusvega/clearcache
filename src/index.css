@@ -76,6 +76,14 @@
   --color-chip-fg: var(--color-slate-700);
   --color-chip-bg: var(--color-slate-200);
 
-  /* 포커스 테두리 (6A, T7에서 씀) */
+  /* 요약 띠 비율 막대 (1A): 초록 = 바로 정리, 주황 = 확인 필요, 회색 = 나머지 */
+  --color-strip-clean: var(--color-emerald-600);
+  --color-strip-review: var(--color-amber-500);
+  --color-strip-official: var(--color-slate-400);
+  --color-strip-uninstall: var(--color-slate-300);
+  --color-strip-protected: var(--color-slate-600);
+  --color-strip-selected: var(--color-slate-900);
+
+  /* 포커스 테두리 (6A) */
   --color-focus: var(--color-slate-900);
 }
