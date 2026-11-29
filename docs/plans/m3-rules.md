@@ -641,7 +641,9 @@ DESIGN.md                    화면 규칙 (디자인 리뷰 5A, T6에서 작성
 | 9(낮음) | 묶음의 칸과 합계가 구성원별 차이를 숨김 | M3b 요구사항(묶음 선택은 구성원별 검사·합계), M6 요구사항(멈추지 않는 사용자 규칙의 겹치는 구성원) | — (M3b·M6) |
 
 - 감사의 "확인했고 문제가 없던 것"(바이트가 끝 행 하나에만 들어감, Temp 구성원 제외 조건, 가상 행 자체의 보호, 계산 뒤 `tree_bytes`, M2 회귀 계약, 스택)은 그대로다. 기존 테스트 172개는 수정 없이 통과했다.
-- 감사가 지적한 M2 회귀 테스트의 한계("기대값을 손으로 적은 것이라 M2 커밋의 실제 출력과 비교한 것은 아님")는 이번에 바꾸지 않았다. M2 커밋(`32e1962`)의 실제 출력과 비교하는 테스트를 더할지는 T8 전에 정한다.
+- 감사가 지적한 M2 회귀 테스트의 한계("기대값을 손으로 적은 것이라 M2 커밋의 실제 출력과 비교한 것은 아님")는 M2 실제 출력 비교로 보강했다(사용자 2026-11-29). 두 겹이다.
+  - **골든 테스트** `m2_golden_rule_free_output_matches_m2_commit`: 픽스처 코드(`scan/tests_m2_golden.rs`, std와 M2에도 있던 `fixture`·`write_file`·`junction`만 씀)를 M2 커밋에서 그대로 돌린 출력이 `scan/testdata/m2_golden.json`이고(`scripts/bench/make_m2_golden.ps1`), 지금 코드의 규칙 없는 스캔(순회 + 확보량 계산)이 행·필드 단위로 같아야 한다. 픽스처: 1 KiB 기준 주변 크기, 깊이 10 사슬, 정션, 같은 폴더와 다른 폴더의 하드링크, 읽을 수 없는 폴더, 클라우드 자리표시 파일, 확장자 여럿. 비교하는 것: 행 순서, 경로·부모, 크기·파일 수·`exclusive`·`shared`·미검증 수·계산 상태, `partial`·건너뜀 수, 확장자 상위, 수정일, 태그·링크·동기화·보기 전용 표시, 요약 합계, 건너뜀 목록(OS 오류 번호). 빼는 것: M3의 모음 행. 하드링크는 시각을 정한 뒤에 만든다(목록의 링크 항목은 만든 때의 시각을 지니므로, 감사 4번과 같은 현상).
+  - **실제 폴더 비교** `scripts/bench/compare_m2.ps1 [-Root <폴더>]`: M2 커밋과 지금 코드의 `scan` 예제(`--no-rules`)를 release로 빌드해 같은 폴더(기본은 사용자 폴더)를 연달아 스캔하고 `compare_scan_json.py`로 같은 기준을 비교한다. 쓰이는 폴더는 두 번의 스캔 사이에도 바뀌므로 차이 목록을 사람이 본다. T8에서 사용자 PC와 노트북에서 돌린다.
 
 ## 우려 사항 대응표
 
@@ -762,7 +764,7 @@ eng 리뷰(2026-10-30)의 결정과 Outside Voice 10번(빠진 작업·순서)�
   - T5 감사 반영: 트리는 `in_tree`·`kind`·`tree_bytes`로 그린다(감사 8: 지금 화면은 `parent_id`만 봐서 묶음 전용 구성원 3,000개가 루트 아래에 보임). 선택 불가 이유에 `not_judged`("판정하지 못해 고를 수 없음")를 더한다(감사 7). DESIGN.md의 `fg-faint` 글자 세 곳을 `fg-muted`로(T6 메모).
   - Files: `src/lib/{grade,pathEllipsis,sortTree}.ts`, `src/components/{GradeBadge,RuleGroupRow,CategoryStrip,Tooltip}.tsx`, `src/types.ts`, `package.json`
   - Verify: `npm test`, `npm run build`
-- [ ] **T8 (P1, human: ~2시간 / CC: ~15분)** — M3a 검증: `cargo test`, `cargo clippy`, `npm test`, `npm run build`, 검증 2·3·4-1·5(사용자 PC에서 판정·묶음·띠 확인, 메모리·렌더링 재검토 기준 D14), 사용자 확인 뒤 커밋
+- [ ] **T8 (P1, human: ~2시간 / CC: ~15분)** — M3a 검증: `cargo test`, `cargo clippy`, `npm test`, `npm run build`, 검증 2·3·4-1·5(사용자 PC에서 판정·묶음·띠 확인, 메모리·렌더링 재검토 기준 D14), PC와 노트북에서 `scripts/bench/compare_m2.ps1`(M2 실제 출력 비교, "T5 감사 반영" 절), 사용자 확인 뒤 커밋
 
 ### M3b — 고르기·계산
 

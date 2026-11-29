@@ -2,6 +2,7 @@
 //!
 //! cargo run --release --example scan -- --list
 //! cargo run --release --example scan -- --target user_home [--json] [--threshold-mib N]
+//! cargo run --release --example scan -- --root <dir> [--no-rules] [--json]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
     } else {
         let Some(id) = value("--target") else {
             eprintln!(
-                "usage: scan --list | --target <id> | --root <dir> [--json] [--threshold-mib N]"
+                "usage: scan --list | --target <id> | --root <dir> [--no-rules] [--json] [--threshold-mib N]"
             );
             return ExitCode::from(2);
         };
@@ -66,7 +67,14 @@ fn main() -> ExitCode {
         .map(|m| m << 20)
         .unwrap_or(DEFAULT_THRESHOLD);
 
-    let cfg = ScanConfig::for_target(&target, threshold);
+    let mut cfg = ScanConfig::for_target(&target, threshold);
+    // `--no-rules`: the M2 walk (no verdicts, groups or virtual rows), to compare a real folder
+    // with the M2 build (scripts/bench/compare_m2.ps1).
+    if flag("--no-rules") {
+        cfg.rules = None;
+        cfg.rules_failed = None;
+        cfg.protect = None;
+    }
     let sync = syncroots::detect_system();
     let progress = Progress::new();
     let result = {

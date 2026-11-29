@@ -1,0 +1,521 @@
+{
+  "nodes": [
+    {
+      "accounting": "done",
+      "exclusive_bytes": 45896,
+      "files": 16,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 36520,
+      "name": "<root>",
+      "parent": null,
+      "partial": true,
+      "path": "",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 1,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 32010,
+          "ext": ".bin"
+        },
+        {
+          "bytes": 1500,
+          "ext": ".dat"
+        },
+        {
+          "bytes": 1500,
+          "ext": ".txt"
+        },
+        {
+          "bytes": 1210,
+          "ext": ".log"
+        },
+        {
+          "bytes": 300,
+          "ext": ".md"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 0,
+      "files": 2,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 10000,
+      "name": "hl",
+      "parent": "",
+      "partial": false,
+      "path": "hl",
+      "read_only_volume": false,
+      "shared_bytes": 8192,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 10000,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 12304,
+      "files": 3,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 9010,
+      "name": "big",
+      "parent": "",
+      "partial": false,
+      "path": "big",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 9010,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 3000,
+      "name": "sub",
+      "parent": "big",
+      "partial": false,
+      "path": "big\\sub",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 3000,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 0,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 5000,
+      "name": "hl2",
+      "parent": "",
+      "partial": false,
+      "path": "hl2",
+      "read_only_volume": false,
+      "shared_bytes": 8192,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 5000,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 12592,
+      "files": 4,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 5000,
+      "name": "mid",
+      "parent": "",
+      "partial": false,
+      "path": "mid",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 2000,
+          "ext": ".bin"
+        },
+        {
+          "bytes": 1500,
+          "ext": ".txt"
+        },
+        {
+          "bytes": 1200,
+          "ext": ".log"
+        },
+        {
+          "bytes": 300,
+          "ext": ".md"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 4000,
+      "name": "target",
+      "parent": "",
+      "partial": false,
+      "path": "target",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 4000,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 2,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "cloud",
+      "parent": "",
+      "partial": false,
+      "path": "cloud",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".dat"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "deep",
+      "parent": "",
+      "partial": false,
+      "path": "deep",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep",
+      "partial": false,
+      "path": "deep\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d",
+      "partial": false,
+      "path": "deep\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    },
+    {
+      "accounting": "done",
+      "exclusive_bytes": 4096,
+      "files": 1,
+      "in_sync_root": false,
+      "is_file": false,
+      "is_link": false,
+      "last_modified": 1622505600,
+      "logical_bytes": 1500,
+      "name": "d",
+      "parent": "deep\\d\\d\\d\\d\\d\\d\\d\\d\\d",
+      "partial": false,
+      "path": "deep\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d",
+      "read_only_volume": false,
+      "shared_bytes": 0,
+      "skipped_descendants": 0,
+      "tag": null,
+      "top_exts": [
+        {
+          "bytes": 1500,
+          "ext": ".bin"
+        }
+      ],
+      "unverified_files": 0
+    }
+  ],
+  "skipped": [
+    {
+      "path": "locked",
+      "reason": "(os error 5)"
+    }
+  ],
+  "summary": {
+    "accounting_status": "complete",
+    "cloud_only_files": 1,
+    "files": 16,
+    "skipped_count": 1,
+    "threshold_bytes": 1024,
+    "total_logical_bytes": 36520
+  }
+}

@@ -1852,3 +1852,37 @@ fn m2_regression_rule_free_tree_unchanged() {
     assert!(r.summary.categories.is_empty());
     assert!(r.nodes.iter().all(|n| n.verdict.is_none() && n.in_tree));
 }
+
+#[path = "tests_m2_golden.rs"]
+mod m2_golden;
+
+/// D17, T5 audit: the rule-free scan (walk and accounting) gives, row for row and field for
+/// field, what the M2 commit wrote for the same fixture (`testdata/m2_golden.json`, made by
+/// `scripts/bench/make_m2_golden.ps1`). Only M3's rest rows are left out.
+#[test]
+fn m2_golden_rule_free_output_matches_m2_commit() {
+    let want: serde_json::Value =
+        serde_json::from_str(include_str!("testdata/m2_golden.json")).unwrap();
+    let got = m2_golden::scan_fixture();
+    assert_eq!(
+        got["summary"],
+        want["summary"],
+        "summary vs {}",
+        m2_golden::M2_COMMIT
+    );
+    assert_eq!(
+        got["skipped"],
+        want["skipped"],
+        "skipped vs {}",
+        m2_golden::M2_COMMIT
+    );
+    let (g, w) = (
+        got["nodes"].as_array().unwrap(),
+        want["nodes"].as_array().unwrap(),
+    );
+    for (i, (a, b)) in g.iter().zip(w).enumerate() {
+        assert_eq!(a, b, "row {i} vs {}", m2_golden::M2_COMMIT);
+    }
+    assert_eq!(g.len(), w.len(), "row count vs {}", m2_golden::M2_COMMIT);
+    assert!(w.len() >= 15, "the fixture has rows to compare");
+}
