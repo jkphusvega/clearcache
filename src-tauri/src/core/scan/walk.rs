@@ -409,8 +409,14 @@ fn walk_dir(
                 // itself (2nd audit D1), and the name is never re-encoded (A1).
                 let child_path = path.join(&os_name);
                 // Outside every detected sync root a cloud folder is itself a cloud item and
-                // marks an undetected sync root around it (T4), so both are protected.
-                let cloud = attrs::is_cloud_only(meta.file_attributes()) && !in_sync_root;
+                // marks an undetected sync root around it (T4), so both are protected. A
+                // detected sync root with the attribute is not one: it is protected as a sync
+                // root, and its parent only contains one (T5 fix review N2).
+                let cloud = attrs::is_cloud_only(meta.file_attributes())
+                    && !in_sync_root
+                    && !own_protections(sh, &child_path, Above::default())
+                        .self_
+                        .contains(&Reason::SyncRoot);
                 if cloud {
                     node.protections.add(Protection::Self_(Reason::CloudFile));
                 }

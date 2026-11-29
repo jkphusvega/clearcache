@@ -378,7 +378,7 @@ pub fn accounting_phase(
 impl ScanResult {
     /// The paths an operation on row `id` acts on, or why it cannot. Selection, accounting and
     /// quarantine take their targets only from here, never from `FlatNode::path` (T5 audit 1).
-    pub fn targets(&self, id: u32) -> Result<Vec<PathBuf>, tree::Blocked> {
+    pub fn targets(&self, id: u32) -> Result<Vec<PathBuf>, tree::NoTarget> {
         tree::targets(&self.nodes, &self.temp_members, id)
     }
 

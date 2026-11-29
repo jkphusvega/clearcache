@@ -1075,7 +1075,7 @@ mod t5 {
     use crate::core::rules::{Category, Grade};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
-    use tree::{Blocked, BlockedGroup, NodeKind};
+    use tree::{Blocked, BlockedGroup, NoTarget, NodeKind};
 
     /// A scan with the built-in rules, the user folder at `home` inside the fixture.
     fn rules_cfg(root: &Path, home: &Path, threshold: u64) -> ScanConfig {
@@ -1565,11 +1565,17 @@ mod t5 {
         );
         assert_eq!(r.targets(virt.id), Ok(vec![temp.join("old.txt")]));
         let temp_row = at(&r, &temp);
-        assert_eq!(r.targets(temp_row.id), Err(Blocked::ContentsOnly));
+        assert_eq!(
+            r.targets(temp_row.id),
+            Err(NoTarget::Blocked(Blocked::ContentsOnly))
+        );
         let rest = rest_of(&r, temp_row.id);
-        assert_eq!(r.targets(rest.id), Err(Blocked::SmallItems));
+        assert_eq!(
+            r.targets(rest.id),
+            Err(NoTarget::Blocked(Blocked::SmallItems))
+        );
         assert_eq!(r.targets(at(&r, &npm).id), Ok(vec![npm.clone()]));
-        assert_eq!(r.targets(u32::MAX), Err(Blocked::NotJudged));
+        assert_eq!(r.targets(u32::MAX), Err(NoTarget::NoSuchRow));
         // No row of any kind hands out a path a rest or virtual row only displays.
         for n in &r.nodes {
             if let Ok(paths) = r.targets(n.id) {
@@ -1694,6 +1700,55 @@ mod t5 {
             );
         }
         assert_eq!(member_names(&r), ["old.txt"]);
+    }
+
+    /// Fix review N2: a detected sync root that itself carries a cloud attribute is protected
+    /// as a sync root; its parent only contains one (not "itself a cloud folder"), and both
+    /// still agree with `check_item`.
+    #[test]
+    fn t5_audit_5_cloud_attribute_on_a_detected_sync_root() {
+        use crate::core::protect::{check_item, ItemSnapshot};
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let od = home.join("OneDrive");
+        write_file(&od.join(r"docs\a.txt"), 10);
+        write_file(&home.join(r"work\b.txt"), 10);
+        let _c = crate::core::testzone::offline(&od);
+        let det = SyncRootDetection::with_roots(vec![od.clone()]);
+        let mut c = rules_cfg(root, &home, 1);
+        c.protect = Some(Arc::new(ProtectContext::new(env_for(&home), &det)));
+        let r = walk_phase(&c, &det, &Progress::default()).unwrap().0;
+
+        let h = at(&r, &home).verdict.as_ref().unwrap();
+        assert!(!h.protections.self_.contains(&Reason::CloudFile), "{h:?}");
+        assert!(h.protections.contains.contains(&Reason::SyncRoot), "{h:?}");
+        assert!(at(&r, &od)
+            .verdict
+            .as_ref()
+            .unwrap()
+            .protections
+            .self_
+            .contains(&Reason::SyncRoot));
+        let ctx = c.protect.as_deref().unwrap();
+        let stops = c.rules.as_deref().unwrap();
+        for n in r.nodes.iter().filter(|n| n.kind == NodeKind::Folder) {
+            let blocked = matches!(
+                n.blocked,
+                Some(
+                    Blocked::Protected { .. }
+                        | Blocked::ProtectionUnresolved { .. }
+                        | Blocked::SyncDetectionFailed
+                )
+            );
+            let snap = ItemSnapshot {
+                is_dir: true,
+                protection: Default::default(),
+                below_stop_folder: false,
+            };
+            let refused = check_item(ctx, Path::new(&n.path), &snap, stops).is_err();
+            assert_eq!(blocked, refused, "{}: {:?}", n.path, n.blocked);
+        }
     }
 
     /// Audit 5 (and the T1 promise): over a mixed fixture, a folder row is blocked for a
@@ -1936,11 +1991,46 @@ mod m2_golden;
 /// D17, T5 audit: the rule-free scan (walk and accounting) gives, row for row and field for
 /// field, what the M2 commit wrote for the same fixture (`testdata/m2_golden.json`, made by
 /// `scripts/bench/make_m2_golden.ps1`). Only M3's rest rows are left out.
+/// Bytes per cluster of the volume the golden file was written on (C: of the owner's PC).
+const GOLDEN_CLUSTER: u32 = 4096;
+
+/// Bytes per cluster of the volume holding the test fixtures.
+fn fixture_cluster() -> Option<u32> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceW;
+    let base = Path::new(crate::core::testzone::BASE);
+    let root = base.ancestors().last()?.to_string_lossy().into_owned();
+    let (mut spc, mut bps) = (0u32, 0u32);
+    unsafe {
+        GetDiskFreeSpaceW(
+            &HSTRING::from(root),
+            Some(&mut spc),
+            Some(&mut bps),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(spc * bps)
+}
+
 #[test]
 fn m2_golden_rule_free_output_matches_m2_commit() {
-    let want: serde_json::Value =
+    let mut want: serde_json::Value =
         serde_json::from_str(include_str!("testdata/m2_golden.json")).unwrap();
-    let got = m2_golden::scan_fixture();
+    let mut got = m2_golden::scan_fixture();
+    // On-disk sizes follow the volume's cluster size: on another volume layout they differ
+    // without any regression (fix review G2), so only those two fields are left out there.
+    let cluster = fixture_cluster();
+    if cluster != Some(GOLDEN_CLUSTER) {
+        eprintln!("cluster {cluster:?} != {GOLDEN_CLUSTER}: exclusive/shared bytes not compared");
+        for v in [&mut want, &mut got] {
+            for n in v["nodes"].as_array_mut().unwrap() {
+                n["exclusive_bytes"] = serde_json::Value::Null;
+                n["shared_bytes"] = serde_json::Value::Null;
+            }
+        }
+    }
     assert_eq!(
         got["summary"],
         want["summary"],

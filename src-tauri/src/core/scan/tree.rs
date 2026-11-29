@@ -645,13 +645,30 @@ fn blocked_for(
         })
 }
 
+/// Why `targets` gives nothing. A blocked row is something the screen shows with a reason; the
+/// other two are caller or session errors, kept apart so M3b and M4 can log them as such
+/// (T5 fix review N3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoTarget {
+    /// The row exists and cannot be selected, for this reason.
+    Blocked(Blocked),
+    /// No row with that id in this scan (stale id or a bug).
+    NoSuchRow,
+    /// A virtual row whose members are missing from the session (a bug).
+    NoMembers,
+}
+
 /// What an operation on row `id` acts on (T5 audit 1). A folder or file row is its own path; a
 /// Temp virtual row is its old members, never Temp itself; a rest row is nothing. A blocked row
 /// is refused with its reason, so no caller reaches a path the screen would not let it pick.
-pub fn targets(nodes: &[FlatNode], temp: &[TempMembers], id: u32) -> Result<Vec<PathBuf>, Blocked> {
-    let x = nodes.get(id as usize).ok_or(Blocked::NotJudged)?;
+pub fn targets(
+    nodes: &[FlatNode],
+    temp: &[TempMembers],
+    id: u32,
+) -> Result<Vec<PathBuf>, NoTarget> {
+    let x = nodes.get(id as usize).ok_or(NoTarget::NoSuchRow)?;
     if let Some(b) = &x.blocked {
-        return Err(b.clone());
+        return Err(NoTarget::Blocked(b.clone()));
     }
     match x.kind {
         NodeKind::Folder | NodeKind::File => Ok(vec![PathBuf::from(&x.path)]),
@@ -660,7 +677,7 @@ pub fn targets(nodes: &[FlatNode], temp: &[TempMembers], id: u32) -> Result<Vec<
             .find(|t| t.node_id == id)
             .filter(|t| !t.paths.is_empty())
             .map(|t| t.paths.clone())
-            .ok_or(Blocked::NotJudged),
-        NodeKind::Rest => Err(Blocked::SmallItems),
+            .ok_or(NoTarget::NoMembers),
+        NodeKind::Rest => Err(NoTarget::Blocked(Blocked::SmallItems)),
     }
 }
