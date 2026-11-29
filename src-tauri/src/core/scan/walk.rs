@@ -25,6 +25,7 @@ use crate::core::protect::{
     file_protection, CanonPath, ProtectContext, Protection, Protections, Reason, Stop,
 };
 use crate::core::rules::pattern::{is_install_root, RuleMatcher};
+use crate::core::rules::{Rule, TargetMode};
 
 pub const MAX_EXTS: usize = 32;
 pub const PARALLEL_DEPTH: usize = 24;
@@ -72,6 +73,21 @@ pub struct TreeNode {
     pub mail_bytes: u64,
     /// A rule node lies at or below, so this node stays in the tree whatever its size (D3).
     pub keeps_rule_node: bool,
+    /// Files and folders listed directly in this folder (links excluded).
+    pub direct_entries: u32,
+    /// For a `contents_older_than` rule folder (Temp): each item directly inside (D10).
+    pub members: Vec<Member>,
+}
+
+/// One item directly inside a `contents_older_than` rule folder.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// max(creation, write) of the item and everything in it (D10).
+    pub touch: u64,
+    /// Holds something protected or unreadable (D23): never part of the virtual row.
+    pub protected: bool,
 }
 
 pub struct WalkConfig {
@@ -124,6 +140,8 @@ struct Above {
     in_repo: bool,
     /// max(creation, write) of the folder's own entry in its parent's listing.
     self_touch: u64,
+    /// This folder's rule takes only old items directly inside (D10): summarize them.
+    collect_members: bool,
 }
 
 /// Returns `None` if cancelled.
@@ -269,6 +287,7 @@ fn walk_dir(
     let mut file_names: Vec<String> = Vec::new();
     let mut unmeasured_other = false;
     let mut repo_here = false;
+    let mut file_members: Vec<Member> = Vec::new();
 
     for entry in read {
         let entry = match entry {
@@ -290,6 +309,12 @@ fn walk_dir(
             continue;
         };
         let ename = os_name.to_string_lossy().into_owned();
+        if !matches!(
+            attrs::classify(meta.file_attributes(), meta.file_type().is_symlink()),
+            EntryKind::Link
+        ) {
+            node.direct_entries += 1;
+        }
         if !above.stopped && paths::eq_ci(&ename, ".git") {
             // A worktree or submodule has a `.git` file, a normal clone a folder.
             repo_here = true;
@@ -302,11 +327,19 @@ fn walk_dir(
                 if measure_only.is_none() {
                     files += 1;
                 }
-                file_names.push(ename);
                 // Outside every detected sync root a cloud placeholder means an undetected one.
                 if !in_sync_root {
                     node.protections.add(Protection::Self_(Reason::CloudFile));
                 }
+                if above.collect_members {
+                    file_members.push(Member {
+                        path: path.join(&os_name),
+                        bytes: 0,
+                        touch: touch(&meta),
+                        protected: true,
+                    });
+                }
+                file_names.push(ename);
             }
             EntryKind::File => {
                 let is_sys_file = sh.cfg.policy.is_system_file(&path, &ename);
@@ -325,7 +358,16 @@ fn walk_dir(
                     node.mail_bytes += size;
                 }
                 *node.exts.entry(ext).or_default() += size;
-                if let Some(r) = file_protection(&ename) {
+                let protected = file_protection(&ename);
+                if above.collect_members {
+                    file_members.push(Member {
+                        path: path.join(&os_name),
+                        bytes: size,
+                        touch: touch(&meta),
+                        protected: protected.is_some(),
+                    });
+                }
+                if let Some(r) = protected {
                     node.protections.add(Protection::Self_(r));
                 }
                 if is_sys_file {
@@ -386,7 +428,8 @@ fn walk_dir(
     let rules = sh.cfg.rules.as_deref();
     let no_rules_below = above.no_rules || is_install_root(&file_names);
     let child_above = |rule: Option<usize>| {
-        let stop = rule.and_then(|i| rules.and_then(|m| m.rule(i).stop()));
+        let rule = rule.and_then(|i| rules.map(|m| m.rule(i)));
+        let stop = rule.and_then(Rule::stop);
         let stopped = above.stopped || stop.is_some();
         (
             stop,
@@ -395,6 +438,8 @@ fn walk_dir(
                 no_rules: no_rules_below || stopped,
                 in_repo: above.in_repo || repo_here,
                 self_touch: 0,
+                collect_members: rule
+                    .is_some_and(|r| r.target_mode == TargetMode::ContentsOlderThan),
             },
         )
     };
@@ -427,6 +472,15 @@ fn walk_dir(
         planned.into_iter().map(recurse).collect()
     };
 
+    if above.collect_members {
+        node.members = file_members;
+        node.members.extend(children.iter().map(|c| Member {
+            path: c.path.clone(),
+            bytes: c.logical.unwrap_or(0),
+            touch: c.latest_touch,
+            protected: !c.protections.is_empty(),
+        }));
+    }
     for c in &children {
         logical += c.logical.unwrap_or(0);
         files += c.files.unwrap_or(0);

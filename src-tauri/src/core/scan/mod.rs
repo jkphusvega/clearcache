@@ -5,6 +5,7 @@ pub mod attrs;
 pub mod policy;
 pub mod progress;
 pub mod syncroots;
+pub mod tree;
 pub mod walk;
 
 use serde::Serialize;
@@ -14,9 +15,10 @@ use std::time::Instant;
 
 use crate::core::accounting::{self, AccountingUpdate, FileOpener, Scope};
 use crate::core::paths;
-use crate::core::protect::{CanonPath, ProtectContext};
+use crate::core::protect::{CanonPath, ProtectContext, Unresolved};
 use crate::core::rules::pattern::RuleMatcher;
 use crate::core::rules::source::{self as rule_source, BuiltinRules};
+use crate::core::rules::{Category, Verdict};
 use crate::core::targets::{ScanTarget, TargetKind};
 use policy::PolicyContext;
 use progress::{Phase, Progress};
@@ -27,7 +29,8 @@ use walk::{Skipped, TreeNode, WalkConfig};
 pub const GIB: u64 = 1 << 30;
 pub const DEFAULT_THRESHOLD: u64 = GIB;
 pub const MAX_DEPTH: usize = 512;
-const STACK_BYTES: usize = 8 << 20;
+/// Walk threads recurse up to `MAX_DEPTH` levels; debug builds need the room.
+const STACK_BYTES: usize = 32 << 20;
 const TOP_EXTS_SHOWN: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -71,6 +74,21 @@ pub struct FlatNode {
     pub is_link: bool,
     pub in_sync_root: bool,
     pub read_only_volume: bool,
+    pub kind: tree::NodeKind,
+    /// Size at scan time; never updated by accounting. The strip, the shares and the tree's
+    /// order use it (D6).
+    pub tree_bytes: u64,
+    /// `false` for a group member shown only in its group (1B).
+    pub in_tree: bool,
+    pub rule_id: Option<String>,
+    pub group_id: Option<u32>,
+    pub verdict: Option<Verdict>,
+    /// Which of the five columns this row counts in (D15). Only end rows are summed.
+    pub category: Option<Category>,
+    /// Why the row cannot be selected; `None` when it can.
+    pub blocked: Option<tree::Blocked>,
+    /// Rest and virtual rows: how many items they stand for.
+    pub item_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -98,6 +116,12 @@ pub struct ScanSummary {
     pub drive_used_bytes: Option<u64>,
     pub unaccounted_bytes: Option<u64>,
     pub sync_root_detection: SyncRootDetection,
+    /// The five columns (7D), with the part that cannot be selected (D24). Empty without rules.
+    pub categories: Vec<tree::CategoryTotal>,
+    /// The built-in rules failed to load: every folder shows "모름" (2B).
+    pub rules_failed: Option<String>,
+    /// Protected locations that could not be resolved (paths they cover are blocked).
+    pub protection_unresolved: Vec<Unresolved>,
     pub threshold_bytes: u64,
 }
 
@@ -105,6 +129,11 @@ pub struct ScanSummary {
 pub struct ScanResult {
     pub summary: ScanSummary,
     pub nodes: Vec<FlatNode>,
+    /// Folders matched by the same rule (1B).
+    pub groups: Vec<tree::RuleGroup>,
+    /// Paths behind each Temp virtual row, for M3b accounting; kept off the screen.
+    #[serde(skip)]
+    pub temp_members: Vec<tree::TempMembers>,
     /// First `walk::SKIPPED_KEEP` entries; the full count is `summary.skipped_count`.
     pub skipped: Vec<Skipped>,
 }
@@ -128,6 +157,8 @@ pub struct ScanConfig {
     /// Protection context for the walk. `None` with rules on: built from the system and this
     /// scan's sync detection (`ProtectContext::from_system`).
     pub protect: Option<Arc<ProtectContext>>,
+    /// The built-in rules failed to load (shown as a warning line).
+    pub rules_failed: Option<String>,
 }
 
 impl ScanConfig {
@@ -157,22 +188,36 @@ impl ScanConfig {
                 (TargetKind::Drive, Some(total), Some(free)) => Some(total.saturating_sub(free)),
                 _ => None,
             },
-            rules: Some(builtin_rules()),
+            rules: Some(builtin_rules().0),
             protect: None,
+            rules_failed: builtin_rules().1,
         }
     }
 }
 
-/// The built-in rules, compiled once per process against the OS folders (`paths::lookup`).
-/// A file that fails to load yields no rules; the walk still runs and every folder is "모름".
-pub fn builtin_rules() -> Arc<RuleMatcher> {
-    static RULES: OnceLock<Arc<RuleMatcher>> = OnceLock::new();
+/// The built-in rules, compiled once per process against the OS folders (`paths::lookup`),
+/// and the load error if any. A file that fails to load yields no rules; the walk still runs
+/// and every folder is "모름".
+pub fn builtin_rules() -> (Arc<RuleMatcher>, Option<String>) {
+    static RULES: OnceLock<(Arc<RuleMatcher>, Option<String>)> = OnceLock::new();
     RULES
         .get_or_init(|| {
             let loaded = rule_source::load(&BuiltinRules::embedded());
-            Arc::new(RuleMatcher::new(&loaded.set.rules, &paths::lookup))
+            (
+                Arc::new(RuleMatcher::new(&loaded.set.rules, &paths::lookup)),
+                loaded.failed,
+            )
         })
         .clone()
+}
+
+/// Now as FILETIME (100 ns since 1601), the clock the listings use.
+fn filetime_now() -> u64 {
+    let since_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (since_unix.as_secs() + 11_644_473_600) * 10_000_000
+        + u64::from(since_unix.subsec_nanos()) / 100
 }
 
 /// M2 allow list for `exclusive_bytes`: WinSxS, uv cache, pnpm store locations.
@@ -234,18 +279,36 @@ pub fn walk_phase(
             .clone()
             .unwrap_or_else(|| Arc::new(ProtectContext::from_system(sync)))
     });
+    let scan_start = filetime_now();
     let wcfg = WalkConfig {
         threshold: cfg.threshold,
         max_depth: cfg.max_depth,
         policy: cfg.policy.clone(),
         rules: cfg.rules.clone(),
-        protect,
+        protect: protect.clone(),
     };
     let out = pool().install(|| walk::walk(&cfg.root, &cfg.root_display, &wcfg, progress))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
-    let mut nodes = Vec::new();
-    flatten(out.root, None, cfg, sync, &mut nodes);
+    // `flatten` recurses as deep as the walk did (`MAX_DEPTH`), so it runs on the walk pool's
+    // large stacks too, not on the caller's thread (2 MB for a Tauri blocking task).
+    let tidied = pool().install(|| {
+        let mut nodes = Vec::new();
+        let mut facts = Vec::new();
+        flatten(out.root, None, cfg, sync, &mut nodes, &mut facts);
+        tree::tidy(
+            nodes,
+            facts,
+            &tree::TidyInput {
+                rules: cfg.rules.as_deref(),
+                ctx: protect.as_deref(),
+                threshold: cfg.threshold,
+                read_only_volume: cfg.read_only_volume,
+                scan_start,
+            },
+        )
+    });
+    let mut nodes = tidied.nodes;
     let plan = plan_accounting(&mut nodes, cfg, sync);
     let root = &nodes[0];
     let total = root.logical_bytes.unwrap_or(0);
@@ -267,12 +330,20 @@ pub fn walk_phase(
         drive_used_bytes: cfg.drive_used_bytes,
         unaccounted_bytes: cfg.drive_used_bytes.map(|u| unaccounted_bytes(u, total)),
         sync_root_detection: sync.clone(),
+        categories: tidied.categories,
+        rules_failed: cfg.rules_failed.clone(),
+        protection_unresolved: protect
+            .as_ref()
+            .map(|c| c.unresolved().to_vec())
+            .unwrap_or_default(),
         threshold_bytes: cfg.threshold,
     };
     Some((
         ScanResult {
             summary,
             nodes,
+            groups: tidied.groups,
+            temp_members: tidied.temp_members,
             skipped: out.skipped,
         },
         plan,
@@ -360,8 +431,21 @@ fn flatten(
     cfg: &ScanConfig,
     sync: &SyncRootDetection,
     out: &mut Vec<FlatNode>,
+    facts: &mut Vec<tree::NodeFacts>,
 ) {
     let id = out.len() as u32;
+    facts.push(tree::NodeFacts {
+        rule: n.rule,
+        stop: n.stop,
+        protections: std::mem::take(&mut n.protections),
+        repo_root: n.repo_root,
+        contains_repo: n.contains_repo,
+        in_repo: n.in_repo,
+        mail_bytes: n.mail_bytes,
+        members: std::mem::take(&mut n.members),
+        direct_entries: n.direct_entries,
+        pinned: n.pinned,
+    });
     let mut exts: Vec<_> = n.exts.drain().collect();
     exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     exts.truncate(TOP_EXTS_SHOWN);
@@ -388,6 +472,19 @@ fn flatten(
         is_link: n.is_link,
         in_sync_root: sync.contains(&n.path),
         read_only_volume: cfg.read_only_volume,
+        kind: if n.is_file {
+            tree::NodeKind::File
+        } else {
+            tree::NodeKind::Folder
+        },
+        tree_bytes: n.logical.unwrap_or(0),
+        in_tree: true,
+        rule_id: None,
+        group_id: None,
+        verdict: None,
+        category: None,
+        blocked: None,
+        item_count: None,
     });
     n.children.sort_by(|a, b| {
         b.logical
@@ -397,7 +494,7 @@ fn flatten(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     for c in n.children {
-        flatten(c, Some(id), cfg, sync, out);
+        flatten(c, Some(id), cfg, sync, out, facts);
     }
 }
 
@@ -411,7 +508,7 @@ fn plan_accounting(
     let mut scopes: Vec<Scope> = Vec::new();
     let home = cfg.user_home.as_deref().and_then(CanonPath::new);
     for n in nodes.iter_mut() {
-        if n.is_file || n.logical_bytes.is_none() {
+        if n.kind != tree::NodeKind::Folder || n.logical_bytes.is_none() {
             continue;
         }
         let path = PathBuf::from(&n.path);

@@ -27,6 +27,7 @@ fn cfg(root: &Path) -> ScanConfig {
         drive_used_bytes: None,
         rules: None,
         protect: None,
+        rules_failed: None,
     }
 }
 
@@ -84,14 +85,27 @@ fn scan_threshold_parent_child_and_sibling_order() {
     write_file(&root.join("large").join("inner").join("y"), 4000);
 
     let (r, _) = walk_only(&cfg(root));
-    let top: Vec<_> = children(&r, 0).iter().map(|n| n.name.clone()).collect();
+    let top: Vec<_> = children(&r, 0)
+        .iter()
+        .filter(|n| n.kind != tree::NodeKind::Rest)
+        .map(|n| n.name.clone())
+        .collect();
     assert_eq!(top, ["large", "mid"]);
     let large = node(&r, "large");
     let inner = node(&r, "inner");
     assert_eq!(inner.parent_id, Some(large.id));
     assert_eq!(large.logical_bytes, Some(13000));
-    // Small folder still counts toward the root.
+    // Small folder still counts toward the root, in the root's rest row (D13, last sibling).
     assert_eq!(r.nodes[0].logical_bytes, Some(15500));
+    let rest = children(&r, 0).last().copied().unwrap();
+    assert_eq!(rest.kind, tree::NodeKind::Rest);
+    assert_eq!((rest.tree_bytes, rest.item_count), (500, Some(1)));
+    // `large` has a row below it, so its own file goes to its rest row.
+    let large_rest = children(&r, large.id).last().copied().unwrap();
+    assert_eq!(
+        (large_rest.kind, large_rest.tree_bytes),
+        (tree::NodeKind::Rest, 9000)
+    );
 }
 
 #[test]
@@ -427,7 +441,7 @@ fn scan_result_json_shape() {
     )
     .unwrap();
     let v = serde_json::to_value(&r).unwrap();
-    for k in ["summary", "nodes", "skipped"] {
+    for k in ["summary", "nodes", "groups", "skipped"] {
         assert!(v.get(k).is_some(), "{k}");
     }
     for k in [
@@ -444,6 +458,9 @@ fn scan_result_json_shape() {
         "unaccounted_bytes",
         "sync_root_detection",
         "threshold_bytes",
+        "categories",
+        "rules_failed",
+        "protection_unresolved",
     ] {
         assert!(v["summary"].get(k).is_some(), "summary.{k}");
     }
@@ -467,6 +484,15 @@ fn scan_result_json_shape() {
         "is_link",
         "in_sync_root",
         "read_only_volume",
+        "kind",
+        "tree_bytes",
+        "in_tree",
+        "rule_id",
+        "group_id",
+        "verdict",
+        "category",
+        "blocked",
+        "item_count",
     ] {
         assert!(v["nodes"][0].get(k).is_some(), "node.{k}");
     }
@@ -639,7 +665,7 @@ mod t4 {
     use walk::{walk, TreeNode};
 
     /// A user folder inside the fixture, and the environment that points at it.
-    fn env_for(home: &Path) -> impl Fn(&str) -> Option<PathBuf> + Clone {
+    pub(super) fn env_for(home: &Path) -> impl Fn(&str) -> Option<PathBuf> + Clone {
         let home = home.to_path_buf();
         move |k: &str| {
             let v = match k {
@@ -1015,11 +1041,12 @@ mod t4 {
         let want: Vec<_> = m2
             .nodes
             .iter()
+            .filter(|n| n.kind != tree::NodeKind::Rest)
             .map(|n| {
                 let kids = m2
                     .nodes
                     .iter()
-                    .filter(|c| c.parent_id == Some(n.id))
+                    .filter(|c| c.parent_id == Some(n.id) && c.kind != tree::NodeKind::Rest)
                     .count();
                 (n.path.clone(), n.logical_bytes, kids)
             })
@@ -1030,4 +1057,521 @@ mod t4 {
         // The M2 flattening names the root by its display string; compare the rest.
         assert_eq!(got[1..], want[1..]);
     }
+}
+
+// ===== M3 T5: clean-up after the walk (groups, rest rows, Temp, columns) =====
+
+mod t5 {
+    use super::t4::env_for;
+    use super::*;
+    use crate::core::protect::{ProtectContext, Protection, Reason};
+    use crate::core::rules::pattern::RuleMatcher;
+    use crate::core::rules::source::{BuiltinRules, RuleSource};
+    use crate::core::rules::{Category, Grade};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+    use tree::{Blocked, BlockedGroup, NodeKind};
+
+    /// A scan with the built-in rules, the user folder at `home` inside the fixture.
+    fn rules_cfg(root: &Path, home: &Path, threshold: u64) -> ScanConfig {
+        let env = env_for(home);
+        let rules = BuiltinRules::embedded().rules().unwrap().rules;
+        let mut c = cfg(root);
+        c.threshold = threshold;
+        c.user_home = Some(home.to_path_buf());
+        c.rules = Some(Arc::new(RuleMatcher::new(&rules, &env)));
+        c.protect = Some(Arc::new(ProtectContext::new(
+            env,
+            &SyncRootDetection::with_roots(Vec::new()),
+        )));
+        c
+    }
+
+    fn run(c: &ScanConfig) -> ScanResult {
+        walk_phase(
+            c,
+            &SyncRootDetection::with_roots(Vec::new()),
+            &Progress::default(),
+        )
+        .expect("not cancelled")
+        .0
+    }
+
+    fn at<'a>(r: &'a ScanResult, path: &Path) -> &'a FlatNode {
+        r.nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == path)
+            .unwrap_or_else(|| panic!("no folder row {path:?}"))
+    }
+
+    fn rows_under(r: &ScanResult, id: u32) -> Vec<&FlatNode> {
+        r.nodes.iter().filter(|n| n.parent_id == Some(id)).collect()
+    }
+
+    fn rest_of(r: &ScanResult, id: u32) -> &FlatNode {
+        rows_under(r, id)
+            .into_iter()
+            .find(|n| n.kind == NodeKind::Rest)
+            .expect("a rest row")
+    }
+
+    /// 7D, D6, D13: every row with rows below holds exactly their sum, the end rows of each
+    /// column add up to that column, the columns add up to the root, and no column holds a
+    /// grade it should not.
+    fn assert_bytes_add_up(r: &ScanResult) {
+        let mut below = vec![0u64; r.nodes.len()];
+        let mut has_child = vec![false; r.nodes.len()];
+        for n in &r.nodes {
+            if let Some(p) = n.parent_id {
+                below[p as usize] += n.tree_bytes;
+                has_child[p as usize] = true;
+            }
+        }
+        for (i, n) in r.nodes.iter().enumerate() {
+            if has_child[i] {
+                assert_eq!(below[i], n.tree_bytes, "rows below {} ({})", n.path, n.name);
+            }
+        }
+        let mut sums = std::collections::HashMap::new();
+        for (i, n) in r.nodes.iter().enumerate().filter(|(i, _)| !has_child[*i]) {
+            let cat = n
+                .category
+                .unwrap_or_else(|| panic!("end row {i} without a column"));
+            *sums.entry(cat).or_insert(0u64) += n.tree_bytes;
+            let grade = n.verdict.as_ref().map(|v| v.grade);
+            if cat == Category::CleanNow && n.kind != NodeKind::Rest {
+                assert!(
+                    matches!(grade, Some(Grade::Safe | Grade::LikelySafe)),
+                    "{}: {grade:?} in 바로 정리",
+                    n.path
+                );
+            }
+            if cat == Category::NeedsReview && n.kind != NodeKind::Rest {
+                assert!(
+                    matches!(grade, Some(Grade::Unknown | Grade::UserData)),
+                    "{}: {grade:?} in 확인 필요",
+                    n.path
+                );
+            }
+        }
+        let mut total = 0;
+        for t in &r.summary.categories {
+            assert_eq!(
+                t.bytes,
+                sums.get(&t.category).copied().unwrap_or(0),
+                "{:?}",
+                t.category
+            );
+            let blocked: u64 = t.blocked.iter().map(|b| b.bytes).sum();
+            assert!(blocked <= t.bytes, "{:?}", t.category);
+            total += t.bytes;
+        }
+        assert_eq!(total, r.nodes[0].tree_bytes);
+    }
+
+    /// 7C + 1B (D3): a rule with one folder stays in the tree with its ancestors; a rule with
+    /// several groups them, the group-only members leave the tree, and the small folders kept
+    /// only for them go, their members re-attached to the nearest folder that stays.
+    #[test]
+    fn t5_single_rule_folder_in_tree_and_groups_beside_it() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let npm = home.join(r"AppData\Local\npm-cache");
+        write_file(&npm.join("index"), 300);
+        for p in ["a", "b", "c"] {
+            let proj = root.join("work").join(p).join("proj");
+            write_file(&proj.join("package.json"), 10);
+            write_file(&proj.join(r"node_modules\i.js"), 100);
+        }
+        let r = run(&rules_cfg(root, &home, GIB));
+
+        let npm_row = at(&r, &npm);
+        assert!(npm_row.in_tree);
+        assert_eq!(npm_row.rule_id.as_deref(), Some("npm-cache"));
+        assert_eq!(npm_row.group_id, None);
+        for p in [&home, &home.join("AppData"), &home.join(r"AppData\Local")] {
+            assert!(at(&r, p).in_tree, "{p:?}");
+        }
+
+        assert_eq!(r.groups.len(), 1);
+        let g = &r.groups[0];
+        assert_eq!((g.rule_id.as_str(), g.count), ("node-modules", 3));
+        let members: Vec<&FlatNode> = g.members.iter().map(|id| &r.nodes[*id as usize]).collect();
+        assert_eq!(
+            g.tree_bytes,
+            members.iter().map(|m| m.tree_bytes).sum::<u64>()
+        );
+        for m in &members {
+            assert!(!m.in_tree, "{}", m.path);
+            assert_eq!(m.group_id, Some(0));
+            // `work`, `work\a`, `work\a\proj` were kept only for them and are gone.
+            assert_eq!(m.parent_id, Some(0), "{}", m.path);
+        }
+        assert!(!r
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Folder && n.path.ends_with("proj")));
+        assert_bytes_add_up(&r);
+    }
+
+    /// A group member that is big enough shows in both places, counted once.
+    #[test]
+    fn t5_big_group_member_is_in_tree_and_counted_once() {
+        let fx = fixture();
+        let root = fx.path();
+        for (p, size) in [("a", 3000), ("b", 100)] {
+            let proj = root.join(p);
+            write_file(&proj.join("package.json"), 10);
+            write_file(&proj.join(r"node_modules\i.js"), size);
+        }
+        let r = run(&rules_cfg(root, &root.join("home"), 2 * KIB));
+        let big = at(&r, &root.join(r"a\node_modules"));
+        assert!(big.in_tree);
+        assert_eq!(big.group_id, Some(0));
+        assert!(!at(&r, &root.join(r"b\node_modules")).in_tree);
+        assert_bytes_add_up(&r);
+    }
+
+    /// U10, D13: a rest row takes its parent's column: the user folder and `AppData\Local`
+    /// (blocked as containers) count as 확인 필요, `Packages` (itself protected) as 건드리면 안 됨.
+    #[test]
+    fn t5_rest_rows_take_their_parents_column() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let local = home.join(r"AppData\Local");
+        write_file(&home.join("loose.bin"), 3000);
+        write_file(&home.join(r"small\x"), 100);
+        write_file(
+            &local.join(r"Google\Chrome\User Data\Default\Login Data"),
+            4000,
+        );
+        write_file(&local.join(r"other\x"), 500);
+        write_file(&local.join(r"Packages\App\LocalState\big"), 5000);
+        write_file(&local.join(r"Packages\loose"), 600);
+        let r = run(&rules_cfg(root, &home, 2 * KIB));
+
+        let home_row = at(&r, &home);
+        let local_row = at(&r, &local);
+        let packages = at(&r, &local.join("Packages"));
+        assert_eq!(
+            rest_of(&r, home_row.id).category,
+            Some(Category::NeedsReview)
+        );
+        assert_eq!(
+            rest_of(&r, local_row.id).category,
+            Some(Category::NeedsReview)
+        );
+        assert_eq!(
+            rest_of(&r, packages.id).category,
+            Some(Category::DoNotTouch)
+        );
+        for id in [home_row.id, local_row.id, packages.id] {
+            assert_eq!(rest_of(&r, id).blocked, Some(Blocked::SmallItems));
+        }
+        // The rest row counts the folders and files not shown on their own.
+        assert_eq!(
+            rest_of(&r, home_row.id).item_count,
+            Some(2),
+            "loose.bin and small"
+        );
+        assert!(matches!(
+            local_row.blocked,
+            Some(Blocked::Protected {
+                protection: Protection::Contains(Reason::CredentialPath)
+            })
+        ));
+        assert_bytes_add_up(&r);
+    }
+
+    fn set_times(path: &Path, created: SystemTime, modified: SystemTime) {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let f = fs::OpenOptions::new()
+            .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(path)
+            .unwrap();
+        f.set_times(
+            fs::FileTimes::new()
+                .set_created(created)
+                .set_modified(modified),
+        )
+        .unwrap();
+    }
+
+    /// D10, D23: Temp's old items form one selectable row; recent ones, ones with a recent
+    /// creation time, ones holding a future time, ones whose folder was just written, and ones
+    /// holding something protected go to the rest row (건드리면 안 됨). Temp itself is not a unit.
+    #[test]
+    fn t5_temp_virtual_row() {
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800); // 2020-01-01
+        let now = SystemTime::now();
+        let future = now + Duration::from_secs(400 * 24 * 3600);
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        let mk = |rel: &str, size: usize, c: SystemTime, m: SystemTime| {
+            let p = temp.join(rel);
+            write_file(&p, size);
+            set_times(&p, c, m);
+        };
+        mk("old.txt", 1000, old, old);
+        mk("recent.txt", 200, now, now);
+        mk("copied.txt", 300, now, old);
+        mk("future.txt", 400, old, future);
+        mk(r"mixed\a.txt", 500, old, old);
+        mk(r"mixed\b.txt", 10, now, now);
+        mk(r"plainold\a.txt", 2000, old, old);
+        mk(r"touched\a.txt", 50, old, old);
+        mk(r"guarded\cert.pfx", 60, old, old);
+        for (dir, c, m) in [
+            ("mixed", old, old),
+            ("plainold", old, old),
+            ("touched", old, now),
+            ("guarded", old, old),
+        ] {
+            set_times(&temp.join(dir), c, m);
+        }
+        let r = run(&rules_cfg(root, &home, GIB));
+
+        let temp_row = at(&r, &temp);
+        // Temp holds a protected item, which is the first reason; the virtual row below is
+        // still selectable (D23).
+        assert!(matches!(temp_row.blocked, Some(Blocked::Protected { .. })));
+        let under = rows_under(&r, temp_row.id);
+        assert_eq!(under.len(), 2);
+        let (virt, rest) = (under[0], under[1]);
+        assert_eq!(virt.kind, NodeKind::Virtual);
+        assert_eq!(virt.item_count, Some(2), "old.txt and plainold");
+        assert_eq!(virt.tree_bytes, 3000);
+        assert_eq!(virt.category, Some(Category::CleanNow));
+        assert_eq!(
+            virt.blocked, None,
+            "the virtual row is what can be selected"
+        );
+        assert_eq!(rest.kind, NodeKind::Rest);
+        assert_eq!(rest.item_count, Some(6));
+        assert_eq!(rest.category, Some(Category::DoNotTouch));
+        assert_eq!(virt.tree_bytes + rest.tree_bytes, temp_row.tree_bytes);
+        let members = r
+            .temp_members
+            .iter()
+            .find(|t| t.node_id == virt.id)
+            .expect("members kept in the session");
+        let mut names: Vec<_> = members
+            .paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["old.txt", "plainold"]);
+        // The member paths stay off the screen.
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("temp_members"));
+        assert_bytes_add_up(&r);
+    }
+
+    /// Temp itself is never a unit: with nothing protected inside, it says so.
+    #[test]
+    fn t5_temp_itself_is_contents_only() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        write_file(&temp.join("a.txt"), 100);
+        let r = run(&rules_cfg(root, &home, GIB));
+        assert_eq!(at(&r, &temp).blocked, Some(Blocked::ContentsOnly));
+        assert_bytes_add_up(&r);
+    }
+
+    /// D24: a `node_modules` blocked by a credential file inside stays in 바로 정리 and its bytes
+    /// count as blocked there; on a view-only volume the whole column is blocked.
+    #[test]
+    fn t5_blocked_bytes_per_column() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        write_file(&root.join(r"js\.git\HEAD"), 10);
+        write_file(&root.join(r"js\package.json"), 10);
+        write_file(&root.join(r"js\node_modules\x\cert.pfx"), 1024);
+        write_file(&root.join(r"ok\package.json"), 10);
+        write_file(&root.join(r"ok\node_modules\i.js"), 300);
+        let c = rules_cfg(root, &home, GIB);
+        let r = run(&c);
+        let nm = r
+            .nodes
+            .iter()
+            .find(|n| n.path.ends_with(r"js\node_modules") && n.kind == NodeKind::Folder)
+            .unwrap();
+        assert_eq!(nm.category, Some(Category::CleanNow));
+        assert!(matches!(nm.blocked, Some(Blocked::Protected { .. })));
+        let clean = r
+            .summary
+            .categories
+            .iter()
+            .find(|t| t.category == Category::CleanNow)
+            .unwrap();
+        let protected: u64 = clean
+            .blocked
+            .iter()
+            .filter(|b| b.group == BlockedGroup::Protected)
+            .map(|b| b.bytes)
+            .sum();
+        assert_eq!(protected, nm.tree_bytes);
+        assert!(clean.bytes > protected);
+        assert_bytes_add_up(&r);
+
+        let mut view_only = c.clone();
+        view_only.read_only_volume = true;
+        let r = run(&view_only);
+        let clean = r
+            .summary
+            .categories
+            .iter()
+            .find(|t| t.category == Category::CleanNow)
+            .unwrap();
+        let blocked: u64 = clean.blocked.iter().map(|b| b.bytes).sum();
+        assert_eq!(blocked, clean.bytes);
+    }
+
+    /// D6: accounting updates change the size column, never `tree_bytes`; the columns still
+    /// add up afterwards.
+    #[test]
+    fn t5_accounting_leaves_tree_bytes_alone() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let cache = home.join(r"AppData\Local\uv\cache");
+        write_file(&cache.join("a.whl"), 3000);
+        fs::hard_link(cache.join("a.whl"), root.join("outside-link")).unwrap();
+        let mut c = rules_cfg(root, &home, GIB);
+        c.accounting_roots = vec![cache.clone()];
+        let sync = SyncRootDetection::with_roots(Vec::new());
+        let progress = Progress::default();
+        let (mut r, plan) = walk_phase(&c, &sync, &progress).unwrap();
+        let before: Vec<u64> = r.nodes.iter().map(|n| n.tree_bytes).collect();
+        accounting_phase(&plan, &Win32Opener, &sync, &progress, &mut |u| r.apply(&u));
+        assert!(r.nodes.iter().any(|n| n.exclusive_bytes.is_some()));
+        assert_eq!(
+            r.nodes.iter().map(|n| n.tree_bytes).collect::<Vec<_>>(),
+            before
+        );
+        assert_bytes_add_up(&r);
+    }
+
+    /// U2, D14: 3,000 projects make one group of 3,000, its total the members' sum; nested
+    /// `node_modules` are no members.
+    #[test]
+    fn t5_group_of_three_thousand() {
+        let fx = fixture();
+        let root = fx.path();
+        for i in 0..3000 {
+            let proj = root.join(format!(r"g{:02}\p{:03}", i / 100, i % 100));
+            write_file(&proj.join("package.json"), 1);
+            write_file(&proj.join(r"node_modules\a\node_modules\i.js"), 3);
+        }
+        let r = run(&rules_cfg(root, &root.join("home"), GIB));
+        assert_eq!(r.groups.len(), 1);
+        let g = &r.groups[0];
+        assert_eq!(g.count, 3000);
+        assert_eq!(g.tree_bytes, 9000);
+        assert_eq!(
+            g.tree_bytes,
+            g.members
+                .iter()
+                .map(|id| r.nodes[*id as usize].tree_bytes)
+                .sum::<u64>()
+        );
+        assert!(g
+            .members
+            .iter()
+            .all(|id| !r.nodes[*id as usize].path.ends_with(r"a\node_modules")));
+        assert_bytes_add_up(&r);
+    }
+}
+
+/// Relative path, parent's relative path, `tree_bytes`, `partial`, `tag`.
+type Row<'a> = (String, Option<String>, u64, bool, Option<&'a str>);
+
+/// D17: with no rules the tree is M2's: paths, parents, sizes, sibling order, `partial` and
+/// `tag` of every row but the new rest rows.
+#[test]
+fn m2_regression_rule_free_tree_unchanged() {
+    let fx = fixture();
+    let root = fx.path();
+    write_file(&root.join(r"big\a.bin"), 6000);
+    write_file(&root.join(r"big\sub\b.bin"), 3000);
+    write_file(&root.join(r"big\tiny\c.bin"), 10);
+    write_file(&root.join(r"mid\x.bin"), 2000);
+    write_file(&root.join(r"small\y.bin"), 500);
+    let mut deep = root.join("deep");
+    for _ in 0..10 {
+        deep = deep.join("d");
+    }
+    write_file(&deep.join("z.bin"), 1500);
+    fs::create_dir_all(root.join("target")).unwrap();
+    write_file(&root.join(r"target\t.bin"), 4000);
+    junction(&root.join("link"), &root.join("target"));
+    let (r, _) = walk_only(&cfg(root));
+
+    let rel = |p: &str| {
+        Path::new(p)
+            .strip_prefix(root)
+            .map(|x| x.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string())
+    };
+    let got: Vec<Row> = r
+        .nodes
+        .iter()
+        .filter(|n| n.kind != tree::NodeKind::Rest)
+        .map(|n| {
+            let parent = n.parent_id.map(|p| rel(&r.nodes[p as usize].path));
+            (rel(&n.path), parent, n.tree_bytes, n.partial, n.tag)
+        })
+        .collect();
+    let mut want = vec![
+        (rel(&root.to_string_lossy()), None, 17010, false, None),
+        (
+            "big".into(),
+            Some(rel(&root.to_string_lossy())),
+            9010,
+            false,
+            None,
+        ),
+        ("big\\sub".into(), Some("big".into()), 3000, false, None),
+        (
+            "target".into(),
+            Some(rel(&root.to_string_lossy())),
+            4000,
+            false,
+            None,
+        ),
+        (
+            "mid".into(),
+            Some(rel(&root.to_string_lossy())),
+            2000,
+            false,
+            None,
+        ),
+        (
+            "deep".into(),
+            Some(rel(&root.to_string_lossy())),
+            1500,
+            false,
+            None,
+        ),
+    ];
+    let mut d = "deep".to_string();
+    for _ in 0..10 {
+        let child = format!(r"{d}\d");
+        want.push((child.clone(), Some(d.clone()), 1500, false, None));
+        d = child;
+    }
+    // Pre-order, largest first among siblings; `tiny`, `small` and the junction are not rows.
+    assert_eq!(got, want);
+    assert!(r.groups.is_empty());
+    assert!(r.summary.categories.is_empty());
+    assert!(r.nodes.iter().all(|n| n.verdict.is_none() && n.in_tree));
 }
