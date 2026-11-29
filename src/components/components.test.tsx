@@ -188,3 +188,38 @@ describe("FolderTree", () => {
     expect(onSort).toHaveBeenCalledOnce();
   });
 });
+
+describe("FolderTree group paging (4-1, D14)", () => {
+  it("draws the first 200 members, then 200 more per click", async () => {
+    const user = userEvent.setup();
+    const cache = makeVerdict({ grade: "safe", source: "rule" });
+    const members = Array.from({ length: 450 }, (_, i) =>
+      makeNode({ id: i + 1, name: `nm${i}`, tree_bytes: 1000 - i, verdict: cache, blocked: null, group_id: 0, in_tree: false }),
+    );
+    const nodes = [makeNode({ id: 0, parent_id: null, tree_bytes: 500000 }), ...members];
+    const groups: RuleGroup[] = [
+      { id: 0, rule_id: "node-modules", name: "node_modules", count: 450, tree_bytes: 1, members: members.map((m) => m.id), category: "clean_now" },
+    ];
+    render(
+      <FolderTree
+        nodes={nodes}
+        groups={groups}
+        expanded={new Set([0])}
+        onToggle={() => {}}
+        openGroups={new Set([0])}
+        onToggleGroup={() => {}}
+        sort="size"
+        onSort={() => {}}
+        filter={null}
+        rulesFailed={false}
+      />,
+    );
+    const boxes = () => screen.getAllByRole("checkbox").filter((b) => /^nm\d+ 선택$/.test(b.getAttribute("aria-label") ?? ""));
+    expect(boxes()).toHaveLength(200);
+    await user.click(screen.getByRole("button", { name: "나머지 250개 중 200개 더 보기" }));
+    expect(boxes()).toHaveLength(400);
+    await user.click(screen.getByRole("button", { name: "나머지 50개 중 50개 더 보기" }));
+    expect(boxes()).toHaveLength(450);
+    expect(screen.queryByRole("button", { name: /더 보기/ })).toBeNull();
+  });
+});

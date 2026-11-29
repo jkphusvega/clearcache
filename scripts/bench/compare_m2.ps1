@@ -62,6 +62,10 @@ function Run-Scan([string] $exe, [string] $arguments, [string] $outFile, [bool] 
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # The scan writes UTF-8; the default here is the console code page (cp949 on Korean
+    # Windows), which garbles non-ASCII folder names.
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     if ($setProfile) { $psi.EnvironmentVariables["USERPROFILE"] = $Root }
     $p = [System.Diagnostics.Process]::Start($psi)
     $stdout = $p.StandardOutput.ReadToEndAsync()
@@ -89,7 +93,8 @@ if ($Root) {
     Run-Scan $newExe "--target user_home --no-rules --json$extra" $newJson $false
 }
 
-# 3. Compare.
+# 3. Compare. Folder names are printed, so the output must not use the console code page.
+$env:PYTHONIOENCODING = "utf-8"
 python (Join-Path $repo "scripts\bench\compare_scan_json.py") $m2Json $newJson
 $code = $LASTEXITCODE
 Write-Host "outputs kept in $work"

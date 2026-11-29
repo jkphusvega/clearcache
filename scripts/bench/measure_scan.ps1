@@ -45,6 +45,10 @@ for ($i = 0; $i -le $Runs; $i++) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    # The scan writes UTF-8; the default here is the console code page (cp949 on Korean
+    # Windows), which garbles non-ASCII folder names.
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $psi.EnvironmentVariables["USERPROFILE"] = $Fixture
     $p = [System.Diagnostics.Process]::Start($psi)
     $stdout = $p.StandardOutput.ReadToEndAsync()

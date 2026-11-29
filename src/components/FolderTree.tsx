@@ -1,7 +1,7 @@
 // The results table (design review 1B, 1C, 6A, 6B). Columns: check · name · path · size ·
 // top extensions · modified · verdict. Groups of folders matched by the same rule come first,
 // then the folder tree. M3a shows verdicts only: every checkbox is aria-disabled and says why.
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { Category, FlatNode, RuleGroup } from "../types";
 import { formatBytes, formatDate, formatExactBytes } from "../lib/format";
 import { sizeLabel } from "../lib/sizeLabel";
@@ -42,6 +42,10 @@ interface Columns {
   date: boolean;
 }
 const ColumnsContext = createContext<Columns>({ exts: true, date: true });
+
+/** Members shown per step when a group opens (verification 4-1, D14: opening 3,000 at once
+ * took 1.6 s on the dev build; the review bar is 0.5 s). */
+export const MEMBER_PAGE = 200;
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus";
 
 function SizeCell({ node }: { node: FlatNode }) {
@@ -177,6 +181,21 @@ function Row({ node, path, depth, toggle, name, verdict, context }: RowProps) {
   );
 }
 
+/** Under an opened group: how many members are not drawn yet, and a button for more. */
+function MoreRow({ left, onMore }: { left: number; onMore: () => void }) {
+  const cols = useContext(ColumnsContext);
+  return (
+    <tr className="border-t border-line-subtle">
+      <td />
+      <td colSpan={4 + Number(cols.exts) + Number(cols.date)} className="px-3 py-1.5">
+        <button type="button" onClick={onMore} className={`rounded px-1 text-xs text-fg-secondary underline hover:text-fg ${FOCUS}`}>
+          나머지 {left.toLocaleString()}개 중 {Math.min(left, MEMBER_PAGE).toLocaleString()}개 더 보기
+        </button>
+      </td>
+    </tr>
+  );
+}
+
 function SectionRow({ children }: { children: ReactNode }) {
   const cols = useContext(ColumnsContext);
   return (
@@ -205,6 +224,7 @@ export function FolderTree({
     [nodes, expanded, sort, filter],
   );
   const views = useMemo(() => groupViews(groups, nodes, filter, sort), [groups, nodes, filter, sort]);
+  const [shown, setShown] = useState<ReadonlyMap<number, number>>(new Map());
 
   const verdictOf = (n: FlatNode) =>
     n.verdict ? <VerdictCell verdict={n.verdict} reason={reasonLine(n.verdict, rulesFailed)} /> : <span className="text-fg-faint">—</span>;
@@ -259,14 +279,39 @@ export function FolderTree({
               node={{ ...groupNode, blocked: blockedAll ? first.blocked : null }}
               path=""
               depth={0}
-              toggle={{ open, onClick: () => onToggleGroup(group.id) }}
+              toggle={{
+                open,
+                onClick: () => {
+                  // Closing forgets how far it was paged, so the next opening is quick again.
+                  if (open)
+                    setShown((prev) => {
+                      const next = new Map(prev);
+                      next.delete(group.id);
+                      return next;
+                    });
+                  onToggleGroup(group.id);
+                },
+              }}
               name={<span className="truncate font-medium">{groupNode.name}</span>}
               verdict={verdictOf(first)}
             />,
             ...(open
-              ? members.map((m) => (
-                  <Row key={`g${group.id}-${m.id}`} node={m} path={m.path} depth={1} name={nameOf(m, false, true)} verdict={verdictOf(m)} />
-                ))
+              ? members
+                  .slice(0, shown.get(group.id) ?? MEMBER_PAGE)
+                  .map((m) => (
+                    <Row key={`g${group.id}-${m.id}`} node={m} path={m.path} depth={1} name={nameOf(m, false, true)} verdict={verdictOf(m)} />
+                  ))
+              : []),
+            ...(open && members.length > (shown.get(group.id) ?? MEMBER_PAGE)
+              ? [
+                  <MoreRow
+                    key={`g${group.id}-more`}
+                    left={members.length - (shown.get(group.id) ?? MEMBER_PAGE)}
+                    onMore={() =>
+                      setShown((prev) => new Map(prev).set(group.id, (prev.get(group.id) ?? MEMBER_PAGE) + MEMBER_PAGE))
+                    }
+                  />,
+                ]
               : []),
           ];
         })}

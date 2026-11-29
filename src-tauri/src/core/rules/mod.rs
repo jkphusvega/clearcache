@@ -286,6 +286,16 @@ fn fixed_reason(f: Fixed) -> &'static str {
     }
 }
 
+/// The reason for a folder below a pinned one: it is not the repository or the personal folder
+/// itself (T8, 검증 2: `src-tauri` read "git 저장소입니다").
+fn inside_reason(f: Fixed) -> &'static str {
+    match f {
+        Fixed::PersonalFolder => "문서·사진 같은 개인 파일 폴더 안에 있습니다.",
+        Fixed::Repo => "git 저장소 안의 폴더입니다. 작업 중인 코드가 들어 있을 수 있습니다.",
+        other => fixed_reason(other),
+    }
+}
+
 pub fn judge(ctx: &ProtectContext, f: &Facts) -> Verdict {
     let verdict = |grade, action, reason: &str, source, rule: Option<&Rule>| Verdict {
         grade,
@@ -365,7 +375,7 @@ pub fn judge(ctx: &ProtectContext, f: &Facts) -> Verdict {
         };
     }
     if let Some(fixed) = f.inside_fixed {
-        return safety(Grade::UserData, Action::Quarantine, fixed_reason(fixed));
+        return safety(Grade::UserData, Action::Quarantine, inside_reason(fixed));
     }
     if let Some(r) = f.inherited {
         return verdict(
@@ -560,6 +570,16 @@ mod tests {
         assert_eq!(
             (src.grade, src.source),
             (Grade::UserData, VerdictSource::Safety)
+        );
+        assert!(
+            src.reason.starts_with("git 저장소 안의 폴더"),
+            "{}",
+            src.reason
+        );
+        assert!(
+            root.reason.starts_with("git 저장소입니다"),
+            "{}",
+            root.reason
         );
 
         let unknown = judge_at(&m, r"C:\work\stuff", &[]);
