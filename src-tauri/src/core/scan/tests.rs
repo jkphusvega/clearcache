@@ -2092,3 +2092,74 @@ fn m2_golden_rule_free_output_matches_m2_commit() {
     assert_eq!(g.len(), w.len(), "row count vs {}", m2_golden::M2_COMMIT);
     assert!(w.len() >= 15, "the fixture has rows to compare");
 }
+
+// ===== Audit C (2026-11-30) =====
+
+mod audit_c {
+    use super::t4::env_for;
+    use super::*;
+    use crate::core::protect::ProtectContext;
+    use crate::core::rules::pattern::RuleMatcher;
+    use crate::core::rules::source::{BuiltinRules, RuleSource};
+    use std::sync::Arc;
+    use tree::{Blocked, NoTarget, NodeKind};
+
+    /// C-2: "app uninstall only" and "Temp: old items only" live in the rules. When the rules
+    /// fail to load, no row may become selectable (fail closed): not the app folder, not Temp
+    /// as a whole, not an ordinary user folder.
+    #[test]
+    fn audit_c2_rules_failed_blocks_every_row() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let local = home.join(r"AppData\Local");
+        write_file(&local.join(r"Programs\App\app.exe"), 10);
+        write_file(&local.join(r"Temp\recent.log"), 10);
+        write_file(&home.join(r"Downloads\setup.exe"), 10);
+        let env = env_for(&home);
+        let det = SyncRootDetection::with_roots(Vec::new());
+        let scan = |rules: Vec<crate::core::rules::Rule>, failed: bool| {
+            let mut c = cfg(root);
+            c.threshold = 1;
+            c.user_home = Some(home.clone());
+            c.rules = Some(Arc::new(RuleMatcher::new(&rules, &env)));
+            c.protect = Some(Arc::new(ProtectContext::new(env.clone(), &det)));
+            c.rules_failed = failed.then(|| "규칙 파일을 읽지 못함: test".to_string());
+            walk_phase(&c, &det, &Progress::default()).unwrap().0
+        };
+        let row = |r: &ScanResult, p: PathBuf| {
+            r.nodes
+                .iter()
+                .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == p)
+                .unwrap_or_else(|| panic!("no folder row {p:?}"))
+                .id
+        };
+
+        let ok = scan(BuiltinRules::embedded().rules().unwrap().rules, false);
+        assert!(ok.targets(row(&ok, home.join("Downloads"))).is_ok());
+        assert!(ok.targets(row(&ok, local.join(r"Programs\App"))).is_err());
+        assert!(ok.targets(row(&ok, local.join("Temp"))).is_err());
+
+        let failed = scan(Vec::new(), true);
+        for p in [
+            local.join(r"Programs\App"),
+            local.join("Temp"),
+            home.join("Downloads"),
+        ] {
+            let id = row(&failed, p.clone());
+            assert_eq!(
+                failed.nodes[id as usize].blocked,
+                Some(Blocked::RulesUnavailable),
+                "{p:?}"
+            );
+            assert_eq!(
+                failed.targets(id),
+                Err(NoTarget::Blocked(Blocked::RulesUnavailable))
+            );
+        }
+        for n in &failed.nodes {
+            assert!(n.blocked.is_some(), "row {} {:?} is selectable", n.id, n.path);
+            assert!(failed.targets(n.id).is_err());
+        }
+    }
+}

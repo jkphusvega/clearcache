@@ -6,8 +6,13 @@ import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss()],
+
+  // `dev/` holds the dev server's saved scan (`dev-scan.json`, see src/lib/devMock.ts). It is
+  // served only by the dev server; a build copies no public files, so a saved scan of a real
+  // user folder can never ship (audit C-1). `scripts/check-dist.mjs` checks the build output.
+  publicDir: command === "serve" ? "dev" : false,
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

@@ -311,6 +311,7 @@ pub fn walk_phase(
                 threshold: cfg.threshold,
                 read_only_volume: cfg.read_only_volume,
                 scan_start,
+                rules_failed: cfg.rules_failed.is_some(),
             },
         )
     });

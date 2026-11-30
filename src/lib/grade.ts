@@ -30,7 +30,8 @@ export function sourceLabel(v: Verdict): string | null {
 }
 
 export const RULES_FAILED_REASON = "규칙을 불러오지 못함";
-export const RULES_FAILED_LINE = "내장 규칙을 읽지 못해 모든 폴더를 '모름'으로 표시합니다. 다시 설치하면 고쳐집니다.";
+export const RULES_FAILED_LINE =
+  "내장 규칙을 읽지 못해 모든 폴더를 '모름'으로 표시하고 아무것도 고를 수 없게 막았습니다. 다시 설치하면 고쳐집니다.";
 export const SYNC_FAILED_LINE =
   "동기화 폴더 위치를 확인하지 못해 사용자 폴더 정리를 막았습니다. 감지 기록: %LOCALAPPDATA%\\ClearCache\\logs\\scan.log";
 
@@ -181,6 +182,8 @@ export function blockedText(b: Blocked): string {
       return "표에 없는 작은 항목 모음입니다. 탐색기에서 확인하세요";
     case "not_judged":
       return "판정하지 못해 고를 수 없습니다";
+    case "rules_unavailable":
+      return "정리 규칙을 읽지 못해 고를 수 없습니다";
   }
 }
 

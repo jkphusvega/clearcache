@@ -75,7 +75,8 @@ export type Blocked =
   | { kind: "not_quarantine"; action: Action }
   | { kind: "contents_only" }
   | { kind: "small_items" }
-  | { kind: "not_judged" };
+  | { kind: "not_judged" }
+  | { kind: "rules_unavailable" };
 
 export type BlockedGroup = "protected" | "sync_detection_failed" | "read_only" | "other";
 

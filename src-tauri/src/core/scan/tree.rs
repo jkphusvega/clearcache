@@ -67,6 +67,9 @@ pub enum Blocked {
     /// No verdict (no rules or no protection context): nothing is selectable by default
     /// (T5 audit 7).
     NotJudged,
+    /// The built-in rules failed to load: "app uninstall only" and "Temp: old items only"
+    /// live in the rules, so without them nothing is selectable (audit C-2, fail closed).
+    RulesUnavailable,
 }
 
 /// What the "선택 불가" chip groups by (D24).
@@ -150,6 +153,8 @@ pub struct TidyInput<'a> {
     pub read_only_volume: bool,
     /// FILETIME when the scan started; Temp ages are measured against it (D10).
     pub scan_start: u64,
+    /// The built-in rules failed to load: every judged row is blocked (audit C-2).
+    pub rules_failed: bool,
 }
 
 pub struct Tidied {
@@ -247,7 +252,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                 &nodes[i],
                 &nodes[i].path,
                 Some(ctx),
-                input.read_only_volume,
+                input,
                 contents_only,
             );
         }
@@ -378,13 +383,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                     row.verdict = Some(v);
                     // The row has no path of its own; Temp's location decides sync and
                     // unresolved blocks.
-                    row.blocked = blocked_for(
-                        &row,
-                        &nodes[i].path,
-                        input.ctx,
-                        input.read_only_volume,
-                        false,
-                    );
+                    row.blocked = blocked_for(&row, &nodes[i].path, input.ctx, input, false);
                 }
                 extras.push(Extra {
                     node: row,
@@ -610,7 +609,7 @@ fn blocked_for(
     x: &FlatNode,
     path: &str,
     ctx: Option<&ProtectContext>,
-    read_only: bool,
+    input: &TidyInput,
     contents_only: bool,
 ) -> Option<Blocked> {
     let Some(v) = x.verdict.as_ref() else {
@@ -619,7 +618,10 @@ fn blocked_for(
     if let Some(protection) = v.protections.primary() {
         return Some(Blocked::Protected { protection });
     }
-    if read_only {
+    if input.rules_failed {
+        return Some(Blocked::RulesUnavailable);
+    }
+    if input.read_only_volume {
         return Some(Blocked::ReadOnlyVolume);
     }
     if v.action != Action::Quarantine {

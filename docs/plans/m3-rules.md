@@ -1,6 +1,6 @@
 # M3 계획 (초안): 규칙 DB + 등급 판정 + 시스템 폴더 보호
 
-> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". M3b는 `m3b` 브랜치: T9(2026-11-30) 완료, 다음은 T10(계산). 감사 C(M3a 전체 재감사)는 감사 세션에 맡김.** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
+> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". M3b는 `m3b` 브랜치: T9(2026-11-30) 완료, 감사 C(M3a 전체 재감사)의 C-1·C-2 반영(2026-12-01, "감사 C 반영"), 다음은 C-3~C-5와 T10(계산).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
 
 > **현재 상태 (2026-10-24): 초안, 범위 질문 Q1~Q5 결정 완료.** 승인 전에 `/plan-design-review`와 `/plan-eng-review`를 거친다. 구현은 시작하지 않았다.
 > - Q1~Q5는 사용자가 결정했다(아래 "결정됨"). 사용자 검토(2026-10-24)의 1~3번은 반영했다(자격 증명 보호 경로의 S2 전파, 모든 `**\` 규칙에 공통 적용하는 앱 설치 위치 제외 목록, 규칙 안 `.git` 비전파). SPEC v1.6에도 반영했다. 4~10번은 미결 U3~U9로 eng 리뷰에서 다룬다.
@@ -672,6 +672,15 @@ DESIGN.md                    화면 규칙 (디자인 리뷰 5A, T6에서 작성
   - **골든 테스트** `m2_golden_rule_free_output_matches_m2_commit`: 픽스처 코드(`scan/tests_m2_golden.rs`, std와 M2에도 있던 `fixture`·`write_file`·`junction`만 씀)를 M2 커밋에서 그대로 돌린 출력이 `scan/testdata/m2_golden.json`이고(`scripts/bench/make_m2_golden.ps1`), 지금 코드의 규칙 없는 스캔(순회 + 확보량 계산)이 행·필드 단위로 같아야 한다. 픽스처: 1 KiB 기준 주변 크기, 깊이 10 사슬, 정션, 같은 폴더와 다른 폴더의 하드링크, 읽을 수 없는 폴더, 클라우드 자리표시 파일, 확장자 여럿. 비교하는 것: 행 순서, 경로·부모, 크기·파일 수·`exclusive`·`shared`·미검증 수·계산 상태, `partial`·건너뜀 수, 확장자 상위, 수정일, 태그·링크·동기화·보기 전용 표시, 요약 합계, 건너뜀 목록(OS 오류 번호). 빼는 것: M3의 모음 행. 하드링크는 시각을 정한 뒤에 만든다(목록의 링크 항목은 만든 때의 시각을 지니므로, 감사 4번과 같은 현상).
   - **실제 폴더 비교** `scripts/bench/compare_m2.ps1 [-Root <폴더>]`: M2 커밋과 지금 코드의 `scan` 예제(`--no-rules`)를 release로 빌드해 같은 폴더(기본은 사용자 폴더)를 연달아 스캔하고 `compare_scan_json.py`로 같은 기준을 비교한다. 쓰이는 폴더는 두 번의 스캔 사이에도 바뀌므로 차이 목록을 사람이 본다. T8에서 사용자 PC와 노트북에서 돌린다.
 
+## 감사 C 반영 (2026-12-01)
+
+감사 세션이 M3a 전체(`fea2e99`, 기준 `32e1962`)를 다시 감사한 결과([docs/audits/2026-11-30-m3a.md](../audits/2026-11-30-m3a.md), 중간 2·낮음 3, 높음 없음). 사용자 요청(감사 세션 전달)대로 C-1·C-2를 다른 일보다 먼저 고쳤다(`m3b` 브랜치). C-3~C-5는 그다음.
+
+| 항목 | 보고 내용 | 바꾼 것 | 확인 |
+| --- | --- | --- | --- |
+| C-1(중간, 배포 빌드) | 개발용 `public/dev-scan.json`(git만 무시)을 Vite가 `dist`로 복사해 배포본에 실림. 실제 사용자 폴더 스캔을 저장하면 경로가 나감 | 개발 데이터를 `dev/dev-scan.json`(폴더째 git 무시)으로 옮기고, `vite.config.ts`의 `publicDir`을 개발 서버일 때만 `dev`, 빌드일 때는 `false`로. `npm run build`(= `tauri build`의 `beforeBuildCommand`) 끝에 `scripts/check-dist.mjs`: `dist`에 `index.html`과 `assets/`의 js·css·그림·글꼴 외의 파일이나 `dev-scan` 이름이 있으면 빌드 실패 | `dist`에 `dev-scan.json`을 넣으면 검사가 실패(exit 1), 다시 빌드하면 `dist` = `index.html` + `assets/` 2개로 통과. 개발 서버의 `/dev-scan.json`은 그대로 200 |
+| C-2(중간, M3b 도달) | 규칙 불러오기에 실패하면(빈 규칙 + `rules_failed`) `%LOCALAPPDATA%\Programs\<앱>`(앱 제거 전용)과 Temp 폴더 전체가 선택 가능. 그 둘은 규칙 파일에만 있고 `rules_failed`는 경고 줄에만 쓰였음 | 새 이유 `Blocked::RulesUnavailable`("정리 규칙을 읽지 못해 고를 수 없습니다"). `TidyInput.rules_failed`이면 보호 이유가 없는 모든 판정 행을 이것으로 막는다(보호 이유가 있으면 그 이유가 앞). 경고 줄에 "아무것도 고를 수 없게 막았습니다"를 더함 | `audit_c::audit_c2_rules_failed_blocks_every_row`(감사 PoC `c2_rules_failed`를 옮김: 내장 규칙이면 `Downloads` 선택 가능·앱 폴더와 Temp 거부, 규칙 실패면 모든 행 막힘과 `targets` 거부). 고친 곳을 끄면 실패하는 것을 확인 |
+
 ## 우려 사항 대응표
 
 | 출처 | 내용 | 이 계획에서 |
@@ -797,7 +806,7 @@ eng 리뷰(2026-10-30)의 결정과 Outside Voice 10번(빠진 작업·순서)�
     - `FolderTree`: 열 순서 체크·이름·경로·크기·확장자·수정일·판정, 규칙 묶음 구역과 폴더 구역, 판정 열 제목 = 등급순 정렬 버튼, 모음 행은 체크박스 대신 "·", 묶음에도 있는 트리 행에 "묶음에도 있음" 칩, 모음·가상 행 경로 칸은 부모 경로. 체크박스는 M3a에서 모두 `role="checkbox"` + `aria-disabled` 요소(이유 툴팁: 막힌 이유, 아니면 "고르기는 다음 단계에서 켭니다"). 1280px 미만 확장자, 1080px 미만 수정일 열을 그리지 않음(`colSpan`도 맞춤). 표 상자가 스크롤 영역이라 제목 줄이 위에 붙음(M2에서는 `overflow-hidden` 때문에 스크롤하면 사라졌음).
     - 표 위 안내 줄: 내장 규칙 실패, 동기화 감지 전부 실패(2B). 남은 `title` 툴팁은 공용 툴팁으로 바꿈(진행률의 현재 경로는 초마다 바뀌어 툴팁을 뺌). 최소 창 960×600. DESIGN.md의 `fg-faint` 글자 세 곳을 `fg-muted`로, 칩은 `chip-fg`로, 띠 막대 토큰 5개 추가.
     - 테스트: Vitest 46개(화면 로직 + Testing Library·jsdom 컴포넌트 키보드 테스트 8개: 툴팁 포커스·Esc·hover, 띠 칸 Enter·`aria-pressed`·빈 칸, 막힌 체크박스 포커스·체크 안 됨·이유, 묶음·폴더 구역 순서, 판정 정렬 버튼).
-    - 화면 확인: 개발 서버에서 Tauri 밖일 때만 `public/dev-scan.json`(git 무시)을 읽는 `src/lib/devMock.ts`를 두었다(`backend.ts`, release 빌드에는 들어가지 않음을 `dist`로 확인). TestZone 픽스처를 `scan --root --json`으로 저장해 1280px·1000px, 묶음 펼침, 필터, 툴팁 화면을 찍어 보고 경로 열 폭 계산, 좁은 창의 열 수, 제목 줄 고정을 고쳤다. `--root`는 `%LOCALAPPDATA%` 규칙이 실제 PC 위치를 보므로 픽스처의 npm 캐시·Temp는 "모름"으로 나온다(그래서 Temp 가상 행은 이 화면에서 보지 못했고 Rust 테스트가 지킴). 실제 앱 창 확인은 T8.
+    - 화면 확인: 개발 서버에서 Tauri 밖일 때만 `public/dev-scan.json`(git 무시)을 읽는 `src/lib/devMock.ts`를 두었다(감사 C-1 뒤로는 `dev/dev-scan.json`, 개발 서버만 내보냄)(`backend.ts`, release 빌드에는 들어가지 않음을 `dist`로 확인). TestZone 픽스처를 `scan --root --json`으로 저장해 1280px·1000px, 묶음 펼침, 필터, 툴팁 화면을 찍어 보고 경로 열 폭 계산, 좁은 창의 열 수, 제목 줄 고정을 고쳤다. `--root`는 `%LOCALAPPDATA%` 규칙이 실제 PC 위치를 보므로 픽스처의 npm 캐시·Temp는 "모름"으로 나온다(그래서 Temp 가상 행은 이 화면에서 보지 못했고 Rust 테스트가 지킴). 실제 앱 창 확인은 T8.
 - [x] **T8 (P1, human: ~2시간 / CC: ~15분)** — M3a 검증: `cargo test`, `cargo clippy`, `npm test`, `npm run build`, 검증 2·3·4-1·5(사용자 PC에서 판정·묶음·띠 확인, 메모리·렌더링 재검토 기준 D14), PC와 노트북에서 `scripts/bench/compare_m2.ps1`(M2 실제 출력 비교, "T5 감사 반영" 절), 사용자 확인 뒤 커밋
 
 ### M3b — 고르기·계산

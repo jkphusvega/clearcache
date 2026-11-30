@@ -1,6 +1,6 @@
 // The one door to Rust. Inside Tauri it is `invoke` and `Channel`. On the Vite dev server
 // in a plain browser (screen review without the app) it serves a saved scan result from
-// `public/dev-scan.json` instead. `import.meta.env.DEV` is false in a release build, so the
+// `dev/dev-scan.json` instead (served by the dev server only, see vite.config.ts). `import.meta.env.DEV` is false in a release build, so the
 // bundler drops that path and `devMock` is not in it.
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 

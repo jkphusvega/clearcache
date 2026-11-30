@@ -1,12 +1,13 @@
 // Dev server only (see backend.ts): answers the four commands from a saved `scan --json`
-// output, `public/dev-scan.json` (git-ignored; make it with the `scan` example).
+// output, `dev/dev-scan.json` (git-ignored, served at `/dev-scan.json` by the dev server only;
+// make it with the `scan` example on a TestZone fixture, not a real user folder).
 import type { ScanResult, ScanTarget } from "../types";
 
 let saved: ScanResult | null = null;
 
 async function load(): Promise<ScanResult> {
   const res = await fetch("/dev-scan.json");
-  if (!res.ok) throw new Error("public/dev-scan.json 없음: scan 예제의 --json 출력을 저장하세요");
+  if (!res.ok) throw new Error("dev/dev-scan.json 없음: scan 예제의 --json 출력을 저장하세요");
   return (await res.json()) as ScanResult;
 }
 

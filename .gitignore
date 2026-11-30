@@ -27,4 +27,4 @@ dist-ssr
 src-tauri/target
 
 # Saved scan result for screen review on the dev server (src/lib/devMock.ts)
-public/dev-scan.json
+dev/
