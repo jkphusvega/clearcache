@@ -1,11 +1,14 @@
 // Applies accounting events to a scan result. Events can arrive before `get_scan_result`
 // returns, so the UI buffers them and replays them here; applying one twice is harmless.
+// An event of another scan generation is dropped (eng review D4): a late update from an
+// earlier scan must never land on a newer result.
 
 import type { AccountingState, ScanEvent, ScanResult } from "../types";
 
 export type ResultEvent = Exclude<ScanEvent, { kind: "progress" }>;
 
 export function applyEvent(result: ScanResult, e: ResultEvent): ScanResult {
+  if (e.generation !== result.summary.generation) return result;
   if (e.kind === "accounting") {
     const nodes = result.nodes.slice();
     const n = nodes[e.node_id];

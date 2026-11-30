@@ -1,6 +1,6 @@
 # M3 계획 (초안): 규칙 DB + 등급 판정 + 시스템 폴더 보호
 
-> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". 다음은 M3b(T9~).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
+> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". M3b는 `m3b` 브랜치: T9(2026-11-30) 완료, 다음은 T10(계산). 감사 C(M3a 전체 재감사)는 감사 세션에 맡김.** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
 
 > **현재 상태 (2026-10-24): 초안, 범위 질문 Q1~Q5 결정 완료.** 승인 전에 `/plan-design-review`와 `/plan-eng-review`를 거친다. 구현은 시작하지 않았다.
 > - Q1~Q5는 사용자가 결정했다(아래 "결정됨"). 사용자 검토(2026-10-24)의 1~3번은 반영했다(자격 증명 보호 경로의 S2 전파, 모든 `**\` 규칙에 공통 적용하는 앱 설치 위치 제외 목록, 규칙 안 `.git` 비전파). SPEC v1.6에도 반영했다. 4~10번은 미결 U3~U9로 eng 리뷰에서 다룬다.
@@ -802,9 +802,10 @@ eng 리뷰(2026-10-30)의 결정과 Outside Voice 10번(빠진 작업·순서)�
 
 ### M3b — 고르기·계산
 
-- [ ] **T9 (P1, human: ~1일 / CC: ~30분)** — 세션·커맨드: 스캔 세대(D4), 순회 중만 거부·계산은 모두 취소(D17, 슬롯 guard `commands.rs:76` 정리), 작업별 취소 토큰, 순번 이벤트용 채널을 세션에 보관, 화면 `applyEvent` 세대, `scan_log_line` 분리(D11)
+- [x] **T9 (P1, human: ~1일 / CC: ~30분)** — 세션·커맨드: 스캔 세대(D4), 순회 중만 거부·계산은 모두 취소(D17, 슬롯 guard `commands.rs:76` 정리), 작업별 취소 토큰, 순번 이벤트용 채널을 세션에 보관, 화면 `applyEvent` 세대, `scan_log_line` 분리(D11)
   - Files: `src-tauri/src/{commands,core/session}.rs`, `src/lib/scanState.ts`, `src/App.tsx`
   - Verify: `cargo test commands session`, `npm test`
+  - 구현 메모(2026-11-30, `m3b` 브랜치): 이벤트를 `core/events.rs`로 옮겼다(`ScanEvent { generation, body }`, JSON은 `kind`와 `generation`이 같은 층). 세션(`core/session.rs`)은 스캔마다 세대를 올리고(`try_begin`), 순회 중에만 새 스캔을 거부한다(`WalkGuard`는 순회가 끝나면 풀림). 새 스캔은 이전 스캔의 M2 계산(`Progress`)과 등록된 작업 취소 토큰(`register_job`, T11 선택 계산용)을 모두 취소한다. 결과·계산 갱신·계산 끝·이벤트는 세대가 현재와 같을 때만 반영되고(`set_result`·`apply`·`finish_accounting`·`emit`·`result_of`), 세션이 스캔의 이벤트 통로(`EventSink`)를 보관해 T11이 순번 이벤트를 같은 통로로 보낼 수 있다. `ScanSummary.generation`(앱 밖에서는 0). 화면은 `applyEvent`가 다른 세대 이벤트를 버리고, `App`이 본 적 있는 가장 높은 세대보다 낮은 이벤트(진행률 포함)를 버린다. 계산 중에는 "계산 취소"와 "스캔"이 함께 보이고, 대상 선택은 순회 중에만 잠긴다. `append_scan_log`에서 줄을 만드는 부분을 `scan_log_line`으로 떼고 감지 전부 실패 시 모든 소스의 `ERR(이유)`가 들어가는지 테스트했다. 기존 `commands_second_scan_is_refused_while_busy`는 D17대로 "순회 중 거부, 순회 뒤 허용 + 계산·작업 취소"로 바꿨다. 새 테스트: `commands_stale_generation_is_dropped`, `commands_cancel_reaches_running_scan_and_jobs`, `commands_event_json_is_tagged_with_generation`, `scan_log_line_names_every_failed_sync_source`, `scanState` 세대 테스트. 새 스캔이 이전 선택을 초기화하는 테스트(D4 더해서 3)는 선택 상태가 생기는 T11에서 쓴다.
 - [ ] **T10 (P1, human: ~1.5일 / CC: ~40분)** — 계산: 여러 루트 `Scope`, 미검증 분리(Q3), 읽기 실패(D16: 루트 실패, 스캔 시점 크기와의 차이 → 미검증, 크기 모름 개수), Temp 구성원 단위(D23), 공유 파일 보관 목록(D18)
   - Files: `src-tauri/src/core/accounting.rs`
   - Verify: `cargo test accounting` (R2-3, 무작위 조합 비교, 읽기 실패 세 경우)

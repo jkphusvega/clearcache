@@ -29,6 +29,9 @@ function App() {
   const [filter, setFilter] = useState<Category | null>(null);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
+  // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
+  const latestGen = useRef(0);
+  const shownGen = useRef(0);
 
   useEffect(() => {
     invoke<ScanTarget[]>("list_scan_targets")
@@ -37,6 +40,8 @@ function App() {
   }, []);
 
   const onEvent = useCallback((e: ScanEvent) => {
+    if (e.generation < latestGen.current) return; // a scan that has been replaced
+    latestGen.current = e.generation;
     if (e.kind === "progress") {
       setProgress(e);
       return;
@@ -45,6 +50,7 @@ function App() {
       pending.current.push(e);
       return;
     }
+    if (e.generation !== shownGen.current) return;
     setResult((r) => (r ? applyEvent(r, e) : r));
     if (e.kind === "accounting_done") {
       setPhase("done");
@@ -70,6 +76,8 @@ function App() {
       const buffered = pending.current ?? [];
       pending.current = null;
       const merged = buffered.reduce(applyEvent, fetched);
+      shownGen.current = merged.summary.generation;
+      latestGen.current = Math.max(latestGen.current, merged.summary.generation);
       setResult(merged);
       const accountingOver = merged.summary.accounting_status !== "running";
       setPhase(summary.accounting_status === "running" && !accountingOver ? "accounting" : "done");
@@ -98,7 +106,9 @@ function App() {
   const toggle = (id: number) => setExpanded((prev) => flip(prev, id));
   const toggleGroup = (id: number) => setOpenGroups((prev) => flip(prev, id));
 
-  const busy = phase === "walking" || phase === "accounting";
+  // Only the walk blocks a new scan; starting one during accounting cancels it (D17).
+  const walking = phase === "walking";
+  const busy = walking || phase === "accounting";
   // End rows of the filtered column: what the banner counts (tree rows and group-only members).
   const filterRows = useMemo(() => {
     if (!result || !filter) return 0;
@@ -117,16 +127,17 @@ function App() {
           <p className="text-xs text-fg-muted">큰 폴더를 찾아 지워도 되는지 판정하고, 고른 것만 격리합니다.</p>
         </div>
         <div className="flex min-w-0 items-center gap-3">
-          <TargetPicker targets={targets} selected={selected} disabled={busy} onSelect={setSelected} />
-          {busy ? (
+          <TargetPicker targets={targets} selected={selected} disabled={walking} onSelect={setSelected} />
+          {busy && (
             <button
               type="button"
               onClick={cancel}
               className="shrink-0 rounded-md border border-line-control bg-surface px-3.5 py-1.5 text-sm font-medium text-fg-body hover:bg-control-hover"
             >
-              취소
+              {walking ? "취소" : "계산 취소"}
             </button>
-          ) : (
+          )}
+          {!walking && (
             <button
               type="button"
               onClick={start}

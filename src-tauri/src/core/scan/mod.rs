@@ -107,6 +107,8 @@ pub enum PhaseStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanSummary {
+    /// The session's scan generation (eng review D4); 0 outside the app (CLI, tests).
+    pub generation: u64,
     pub target_id: String,
     pub target_kind: TargetKind,
     pub root_display: String,
@@ -317,6 +319,7 @@ pub fn walk_phase(
     let root = &nodes[0];
     let total = root.logical_bytes.unwrap_or(0);
     let summary = ScanSummary {
+        generation: 0,
         target_id: cfg.target_id.clone(),
         target_kind: cfg.kind,
         root_display: cfg.root_display.clone(),
@@ -573,6 +576,19 @@ pub fn append_scan_log(s: &ScanSummary) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let line = scan_log_line(s, ts);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("scan.log"))
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// The log line for one scan: totals and, per sync-root source, its count or `ERR(reason)`
+/// (eng review D11: a scan where every source failed must name every reason).
+pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
     let sync: Vec<String> = s
         .sync_root_detection
         .sources
@@ -582,7 +598,7 @@ pub fn append_scan_log(s: &ScanSummary) {
             None => format!("{}={}", r.source, r.found),
         })
         .collect();
-    let line = format!(
+    format!(
         "ts={ts} target={} root=\"{}\" bytes={} files={} walk_ms={} accounting={:?} accounting_ms={} skipped={} cloud_only={} sync=[{}]\n",
         s.target_id,
         s.root_display,
@@ -594,14 +610,7 @@ pub fn append_scan_log(s: &ScanSummary) {
         s.skipped_count,
         s.cloud_only_files,
         sync.join(" "),
-    );
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("scan.log"))
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
+    )
 }
 
 #[cfg(test)]

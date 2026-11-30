@@ -153,6 +153,8 @@ export interface SyncRootDetection {
 }
 
 export interface ScanSummary {
+  /** The session's scan generation (eng review D4). */
+  generation: number;
   target_id: string;
   target_kind: TargetKind;
   root_display: string;
@@ -203,7 +205,9 @@ export interface AccountingUpdate {
   logical_bytes: number;
 }
 
-export type ScanEvent =
+/** Every event carries the scan generation it belongs to (eng review D4). */
+export type ScanEvent = { generation: number } & (
   | ({ kind: "progress" } & ScanProgress)
   | ({ kind: "accounting" } & AccountingUpdate)
-  | { kind: "accounting_done"; completed: boolean; accounting_ms: number };
+  | { kind: "accounting_done"; completed: boolean; accounting_ms: number }
+);

@@ -1,72 +1,200 @@
-//! App-wide scan state: one scan at a time, its cancel handle, and the latest result.
+//! App-wide scan state (eng review D4, D17).
+//!
+//! - One walk at a time: a second `start_scan` is refused only while a walk runs. After the
+//!   walk, background work (M2 accounting, selection jobs) does not hold the slot; a new scan
+//!   cancels all of it and starts.
+//! - Each scan gets a new generation. Results, accounting updates, events and selection jobs
+//!   carry it, and anything from an older generation is dropped here and on the screen.
+//! - Background jobs register a cancel token under their generation; a new scan or the cancel
+//!   button cancels every token of the current generation.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::accounting::AccountingUpdate;
+use super::events::{EventBody, EventSink, ScanEvent};
 use super::scan::progress::Progress;
 use super::scan::ScanResult;
 
+/// A job's cancel flag. Cheap to clone; every clone sees the same flag.
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// The current scan's background state.
+struct Current {
+    generation: u64,
+    /// The walk's and M2 accounting's progress and cancel flag.
+    progress: Arc<Progress>,
+    jobs: Vec<CancelToken>,
+    sink: Option<Arc<dyn EventSink>>,
+}
+
+impl Current {
+    fn cancel_all(&self) {
+        self.progress.cancel();
+        for j in &self.jobs {
+            j.cancel();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ScanSession {
-    busy: AtomicBool,
-    progress: Mutex<Option<Arc<Progress>>>,
+    walking: AtomicBool,
+    generation: AtomicU64,
+    current: Mutex<Option<Current>>,
     result: Mutex<Option<ScanResult>>,
 }
 
-/// Held for the whole scan (walk and accounting); releases the slot on drop.
-pub struct ScanGuard {
+/// Held while the walk runs; the next scan may start once it drops. Background work after the
+/// walk keeps only `generation` and `progress`.
+pub struct WalkGuard {
     session: Arc<ScanSession>,
+    pub generation: u64,
     pub progress: Arc<Progress>,
 }
 
-impl Drop for ScanGuard {
+impl Drop for WalkGuard {
     fn drop(&mut self) {
-        self.session.busy.store(false, Ordering::SeqCst);
+        self.session.walking.store(false, Ordering::SeqCst);
     }
 }
 
 impl ScanSession {
-    pub fn try_begin(self: &Arc<Self>) -> Result<ScanGuard, String> {
-        if self.busy.swap(true, Ordering::SeqCst) {
+    /// Starts a new scan: refused while a walk runs (D17); otherwise cancels everything the
+    /// previous scan still has running, clears its result and opens a new generation.
+    pub fn try_begin(
+        self: &Arc<Self>,
+        sink: Option<Arc<dyn EventSink>>,
+    ) -> Result<WalkGuard, String> {
+        if self.walking.swap(true, Ordering::SeqCst) {
             return Err("이미 스캔 중입니다".into());
         }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let progress = Progress::new();
-        *self.progress.lock().unwrap() = Some(progress.clone());
+        {
+            let mut cur = self.current.lock().unwrap();
+            if let Some(old) = cur.take() {
+                old.cancel_all();
+            }
+            *cur = Some(Current {
+                generation,
+                progress: progress.clone(),
+                jobs: Vec::new(),
+                sink,
+            });
+        }
         *self.result.lock().unwrap() = None;
-        Ok(ScanGuard {
+        Ok(WalkGuard {
             session: self.clone(),
+            generation,
             progress,
         })
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::SeqCst)
+    pub fn is_walking(&self) -> bool {
+        self.walking.load(Ordering::SeqCst)
     }
 
+    /// The generation of the latest scan (0 before the first).
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.generation == generation)
+    }
+
+    /// The cancel button: stops the walk or, after it, every background job of this scan.
     pub fn cancel(&self) {
-        if let Some(p) = self.progress.lock().unwrap().as_ref() {
-            p.cancel();
+        if let Some(c) = self.current.lock().unwrap().as_ref() {
+            c.cancel_all();
         }
     }
 
-    pub fn set_result(&self, r: ScanResult) {
+    /// A cancel token for a background job of `generation`; `None` if that scan is no longer
+    /// current, so a job is never started for a stale result.
+    pub fn register_job(&self, generation: u64) -> Option<CancelToken> {
+        let mut cur = self.current.lock().unwrap();
+        let c = cur.as_mut().filter(|c| c.generation == generation)?;
+        c.jobs.retain(|j| !j.is_cancelled());
+        let token = CancelToken::default();
+        c.jobs.push(token.clone());
+        Some(token)
+    }
+
+    /// Sends an event on the current scan's channel; an event of an older generation is
+    /// dropped.
+    pub fn emit(&self, generation: u64, body: EventBody) {
+        let sink = {
+            let cur = self.current.lock().unwrap();
+            match cur.as_ref() {
+                Some(c) if c.generation == generation => c.sink.clone(),
+                _ => None,
+            }
+        };
+        if let Some(s) = sink {
+            s.send(ScanEvent { generation, body });
+        }
+    }
+
+    /// Stores the walk's result under its generation; `false` (and nothing stored) if a newer
+    /// scan has started meanwhile.
+    pub fn set_result(&self, generation: u64, mut r: ScanResult) -> bool {
+        if !self.is_current(generation) {
+            return false;
+        }
+        r.summary.generation = generation;
         *self.result.lock().unwrap() = Some(r);
+        true
     }
 
     pub fn result(&self) -> Option<ScanResult> {
         self.result.lock().unwrap().clone()
     }
 
-    pub fn apply(&self, u: &AccountingUpdate) {
-        if let Some(r) = self.result.lock().unwrap().as_mut() {
-            r.apply(u);
+    /// The result only if it is still that scan's.
+    pub fn result_of(&self, generation: u64) -> Option<ScanResult> {
+        self.result
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|r| r.summary.generation == generation)
+            .cloned()
+    }
+
+    /// Applies an accounting update of `generation`; one from an older scan is dropped.
+    pub fn apply(&self, generation: u64, u: &AccountingUpdate) -> bool {
+        match self.result.lock().unwrap().as_mut() {
+            Some(r) if r.summary.generation == generation => {
+                r.apply(u);
+                true
+            }
+            _ => false,
         }
     }
 
-    pub fn finish_accounting(&self, completed: bool, ms: u64) {
-        if let Some(r) = self.result.lock().unwrap().as_mut() {
-            r.finish_accounting(completed, ms);
+    pub fn finish_accounting(&self, generation: u64, completed: bool, ms: u64) -> bool {
+        match self.result.lock().unwrap().as_mut() {
+            Some(r) if r.summary.generation == generation => {
+                r.finish_accounting(completed, ms);
+                true
+            }
+            _ => false,
         }
     }
 }

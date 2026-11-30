@@ -423,6 +423,44 @@ fn scan_sync_detection_all_failed_skips_user_home_accounting() {
     );
 }
 
+/// D11: when every sync-root source fails, the scan log line names each source with its
+/// reason (line breaks in a reason are flattened so the log stays one line per scan).
+#[test]
+fn scan_log_line_names_every_failed_sync_source() {
+    use syncroots::SyncRootSource;
+    struct Broken(&'static str, &'static str);
+    impl SyncRootSource for Broken {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn read(&self) -> Result<Vec<PathBuf>, String> {
+            Err(self.1.into())
+        }
+    }
+    let fx = fixture();
+    write_file(&fx.path().join("a.bin"), 10);
+    let sync = SyncRootDetection::detect(&[
+        Box::new(Broken("registry", "access denied")),
+        Box::new(Broken("onedrive", "bad\r\nvalue")),
+        Box::new(Broken("env", "not set")),
+    ]);
+    assert!(sync.all_failed);
+    let (r, _) = walk_phase(&cfg(fx.path()), &sync, &Progress::default()).unwrap();
+    let line = scan_log_line(&r.summary, 42);
+    assert!(line.starts_with("ts=42 target=test "), "{line}");
+    assert!(
+        line.ends_with('\n') && line.matches('\n').count() == 1,
+        "{line:?}"
+    );
+    for part in [
+        "registry=ERR(access denied)",
+        "onedrive=ERR(bad  value)",
+        "env=ERR(not set)",
+    ] {
+        assert!(line.contains(part), "{part} in {line}");
+    }
+}
+
 #[test]
 fn scan_unaccounted_bytes_clamps_at_zero() {
     assert_eq!(unaccounted_bytes(100, 30), 70);
@@ -445,6 +483,7 @@ fn scan_result_json_shape() {
         assert!(v.get(k).is_some(), "{k}");
     }
     for k in [
+        "generation",
         "target_id",
         "root_display",
         "total_logical_bytes",

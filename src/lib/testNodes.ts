@@ -52,6 +52,7 @@ export function makeVerdict(over: Partial<Verdict> = {}): Verdict {
 
 export function makeSummary(over: Partial<ScanSummary> = {}): ScanSummary {
   return {
+    generation: 1,
     target_id: "user_home",
     target_kind: "user_home",
     root_display: "C:\\Users\\me",

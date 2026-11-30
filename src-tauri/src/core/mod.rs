@@ -2,6 +2,7 @@
 //! Nothing here knows about Tauri; progress and accounting results leave through traits/callbacks.
 
 pub mod accounting;
+pub mod events;
 pub mod paths;
 pub mod protect;
 pub mod rules;
