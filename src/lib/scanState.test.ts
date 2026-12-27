@@ -14,13 +14,18 @@ function result(): ScanResult {
 }
 
 const update = (node_id: number, generation = GEN) =>
-  ({ generation, kind: "accounting", node_id, exclusive_bytes: 7, shared_bytes: 3, unverified_files: 1, logical_bytes: 120 }) as const;
+  ({ generation, kind: "accounting", node_id, exclusive_bytes: 7, shared_bytes: 3, unverified_files: 1, unverified_bytes: 40, logical_bytes: 120, vanished_roots: 0, failure: null }) as const;
 
 describe("applyEvent", () => {
   it("fills a node by id and marks it done", () => {
     const r = applyEvent(result(), update(1));
     expect(r.nodes[1]).toMatchObject({ exclusive_bytes: 7, shared_bytes: 3, unverified_files: 1, logical_bytes: 120, accounting: "done" });
     expect(r.nodes[2].accounting).toBe("pending");
+  });
+
+  it("a failed update marks the node failed with its reason (D16)", () => {
+    const r = applyEvent(result(), { ...update(1), failure: "root_unreadable" });
+    expect(r.nodes[1]).toMatchObject({ accounting: "failed", accounting_failure: "root_unreadable", exclusive_bytes: null });
   });
 
   it("cancel turns remaining pending nodes into cancelled, keeps finished ones", () => {

@@ -513,6 +513,9 @@ fn scan_result_json_shape() {
         "exclusive_bytes",
         "shared_bytes",
         "unverified_files",
+        "unverified_bytes",
+        "vanished_roots",
+        "accounting_failure",
         "accounting",
         "partial",
         "skipped_descendants",
@@ -694,7 +697,8 @@ fn review_4_sync_root_named_with_trailing_dot_is_marked() {
     assert!(plan
         .scopes
         .iter()
-        .all(|s| s.nodes.iter().all(|(_, p)| !p.ends_with("root."))));
+        .all(|s| s.nodes.iter().all(|n| !n.path.ends_with("root."))
+            && s.roots.iter().all(|r| !r.path.ends_with("root."))));
 }
 
 // ===== M3 T4: rule matching, stops and protection facts in the walk =====

@@ -14,7 +14,9 @@ export interface ScanTarget {
   removable: boolean;
 }
 
-export type AccountingState = "none" | "pending" | "done" | "cancelled" | "unverified";
+export type AccountingState = "none" | "pending" | "done" | "cancelled" | "unverified" | "failed";
+/** Why accounting failed (D16): the folder is gone or unreadable, or a folder below it is. */
+export type AccountingFailure = "root_unreadable" | "subfolder_unreadable";
 export type PhaseStatus = "running" | "complete" | "cancelled" | "not_needed";
 
 export interface ExtBytes {
@@ -114,6 +116,11 @@ export interface FlatNode {
   exclusive_bytes: number | null;
   shared_bytes: number | null;
   unverified_files: number;
+  /** Not confirmed (Q3, D16, D23); never part of `exclusive_bytes`, shown as a maximum. */
+  unverified_bytes: number;
+  /** Temp members gone since the scan (D23). */
+  vanished_roots: number;
+  accounting_failure: AccountingFailure | null;
   accounting: AccountingState;
   partial: boolean;
   skipped_descendants: number;
@@ -204,7 +211,11 @@ export interface AccountingUpdate {
   exclusive_bytes: number;
   shared_bytes: number;
   unverified_files: number;
+  unverified_bytes: number;
   logical_bytes: number;
+  vanished_roots: number;
+  /** Set when accounting failed; the other numbers are then 0. */
+  failure: AccountingFailure | null;
 }
 
 /** Every event carries the scan generation it belongs to (eng review D4). */

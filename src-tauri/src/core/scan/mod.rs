@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use crate::core::accounting::{self, AccountingUpdate, FileOpener, Scope};
+use crate::core::accounting::{self, AccountingUpdate, FileOpener, OnUnreadable, Scope, ScopeNode};
 use crate::core::paths;
 use crate::core::protect::{CanonPath, ProtectContext, Unresolved};
 use crate::core::rules::pattern::RuleMatcher;
@@ -42,6 +42,9 @@ pub enum AccountingState {
     Pending,
     Done,
     Cancelled,
+    /// The folder (or one below it) could not be read when accounting ran (D16):
+    /// `FlatNode::accounting_failure` says which.
+    Failed,
     /// Skipped for safety: inside a sync root, or sync-root detection failed entirely.
     Unverified,
 }
@@ -66,6 +69,11 @@ pub struct FlatNode {
     pub exclusive_bytes: Option<u64>,
     pub shared_bytes: Option<u64>,
     pub unverified_files: u32,
+    /// Bytes not confirmed (Q3, D16, D23); shown apart from `exclusive_bytes` as a maximum.
+    pub unverified_bytes: u64,
+    /// Temp members gone since the scan (D23).
+    pub vanished_roots: u32,
+    pub accounting_failure: Option<accounting::Failure>,
     pub accounting: AccountingState,
     pub partial: bool,
     pub skipped_descendants: u32,
@@ -388,6 +396,14 @@ impl ScanResult {
 
     pub fn apply(&mut self, u: &AccountingUpdate) {
         if let Some(n) = self.nodes.get_mut(u.node_id as usize) {
+            if let Some(f) = u.failure {
+                n.accounting = AccountingState::Failed;
+                n.accounting_failure = Some(f);
+                return;
+            }
+            n.unverified_bytes = u.unverified_bytes;
+            n.vanished_roots = u.vanished_roots;
+            n.accounting_failure = None;
             n.exclusive_bytes = Some(u.exclusive_bytes);
             n.shared_bytes = Some(u.shared_bytes);
             n.unverified_files = u.unverified_files;
@@ -473,6 +489,9 @@ fn flatten(
         exclusive_bytes: None,
         shared_bytes: None,
         unverified_files: 0,
+        unverified_bytes: 0,
+        vanished_roots: 0,
+        accounting_failure: None,
         accounting: AccountingState::None,
         partial: n.skipped_descendants > 0,
         skipped_descendants: n.skipped_descendants,
@@ -548,14 +567,18 @@ fn plan_accounting(
             continue;
         }
         n.accounting = AccountingState::Pending;
-        let id = n.id;
-        match scopes.iter_mut().find(|s| paths::is_within(&path, &s.path)) {
-            Some(s) => s.nodes.push((id, path)),
-            None => scopes.push(Scope {
-                node_id: id,
-                path: path.clone(),
-                nodes: vec![(id, path)],
+        let (id, scan_bytes) = (n.id, n.logical_bytes.unwrap_or(0));
+        // Allow-listed folders keep M2's behavior for a folder that cannot be read (D16, R14).
+        match scopes
+            .iter_mut()
+            .find(|s| paths::is_within(&path, &s.roots[0].path))
+        {
+            Some(s) => s.nodes.push(ScopeNode {
+                id,
+                path,
+                scan_bytes,
             }),
+            None => scopes.push(Scope::folder(id, path, scan_bytes, OnUnreadable::Skip)),
         }
     }
     AccountingPlan {

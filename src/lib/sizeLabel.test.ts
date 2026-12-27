@@ -8,6 +8,9 @@ const base = {
   exclusive_bytes: null,
   shared_bytes: null,
   unverified_files: 0,
+  unverified_bytes: 0,
+  vanished_roots: 0,
+  accounting_failure: null,
   accounting: "none" as const,
   partial: false,
   skipped_descendants: 0,
@@ -25,6 +28,29 @@ describe("sizeLabel", () => {
   it("실제 확보 with unverified files says so", () => {
     const l = sizeLabel({ ...base, accounting: "done", exclusive_bytes: GiB, shared_bytes: 0, unverified_files: 4 });
     expect(l.detail).toBe("공유 0 B · 일부 미검증 4개");
+  });
+
+  it("unverified bytes stay out of 실제 확보 and show as a maximum (Q3, D23)", () => {
+    const l = sizeLabel({
+      ...base,
+      accounting: "done",
+      exclusive_bytes: GiB,
+      shared_bytes: 0,
+      unverified_files: 2,
+      unverified_bytes: 2 * GiB,
+      vanished_roots: 3,
+    });
+    expect(l.text).toBe("실제 확보 1.0 GB");
+    expect(l.detail).toBe("공유 0 B · 미검증 2.0 GB (최대치) · 일부 미검증 2개 · 사라짐 3개(미검증)");
+    expect(l.tooltip).toContain("미검증(최대치): 2,147,483,648");
+  });
+
+  it("failed accounting says why (D16)", () => {
+    const gone = sizeLabel({ ...base, accounting: "failed", accounting_failure: "root_unreadable" });
+    expect(gone.kind).toBe("failed");
+    expect(gone.detail).toBe("확보량 계산 실패: 폴더가 사라졌거나 읽을 수 없음");
+    const below = sizeLabel({ ...base, accounting: "failed", accounting_failure: "subfolder_unreadable" });
+    expect(below.detail).toBe("확보량 계산 실패: 하위 폴더를 읽지 못해 안전 확인 불가");
   });
 
   it("최대치(미검증): logical only, never called 실제 확보", () => {

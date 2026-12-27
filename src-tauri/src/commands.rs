@@ -156,7 +156,10 @@ mod tests {
             exclusive_bytes: 2,
             shared_bytes: 3,
             unverified_files: 0,
+            unverified_bytes: 0,
             logical_bytes: 5,
+            vanished_roots: 0,
+            failure: None,
         }
     }
 

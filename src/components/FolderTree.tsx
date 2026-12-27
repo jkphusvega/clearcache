@@ -33,6 +33,7 @@ const SIZE_TONE: Record<string, string> = {
   occupies: "text-fg-secondary",
   calculating: "text-fg-strong",
   cancelled: "text-fg-strong",
+  failed: "text-fg-strong",
   unmeasured: "text-fg-faint",
 };
 

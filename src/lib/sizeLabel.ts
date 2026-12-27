@@ -11,6 +11,7 @@ export type SizeKind =
   | "occupies" // system item
   | "calculating" // accounting pending
   | "cancelled" // accounting cancelled
+  | "failed" // accounting could not read the folder (D16)
   | "unmeasured"; // not measured at all
 
 export interface SizeLabel {
@@ -29,6 +30,9 @@ type SizeInput = Pick<
   | "exclusive_bytes"
   | "shared_bytes"
   | "unverified_files"
+  | "unverified_bytes"
+  | "vanished_roots"
+  | "accounting_failure"
   | "accounting"
   | "partial"
   | "skipped_descendants"
@@ -44,7 +48,16 @@ export function sizeLabel(n: SizeInput): SizeLabel {
     return { kind: "unmeasured", text: "—", tooltip: UNMEASURED_TOOLTIP };
   }
   const logical = formatBytes(n.logical_bytes);
-  const unverified = n.unverified_files > 0 ? `일부 미검증 ${n.unverified_files}개` : undefined;
+  // Q3: unconfirmed bytes stay out of "실제 확보" and are shown as a maximum; D23 counts gone
+  // Temp members the same way.
+  const unverified =
+    [
+      n.unverified_bytes > 0 ? `미검증 ${formatBytes(n.unverified_bytes)} (최대치)` : undefined,
+      n.unverified_files > 0 ? `일부 미검증 ${n.unverified_files}개` : undefined,
+      n.vanished_roots > 0 ? `사라짐 ${n.vanished_roots}개(미검증)` : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined;
   // Hover shows exact bytes: the label is rounded (1024-based "GB"), the tooltip is not.
   const exact = (lines: [string, number | null][]) =>
     lines
@@ -59,6 +72,13 @@ export function sizeLabel(n: SizeInput): SizeLabel {
   if (n.accounting === "cancelled") {
     return { kind: "cancelled", text: logical, detail: "확보량 계산 취소됨", partial, tooltip };
   }
+  if (n.accounting === "failed") {
+    const detail =
+      n.accounting_failure === "subfolder_unreadable"
+        ? "확보량 계산 실패: 하위 폴더를 읽지 못해 안전 확인 불가"
+        : "확보량 계산 실패: 폴더가 사라졌거나 읽을 수 없음";
+    return { kind: "failed", text: logical, detail, partial, tooltip };
+  }
 
   const isSystem = n.tag != null;
   if (n.accounting === "done" && n.exclusive_bytes != null) {
@@ -68,6 +88,7 @@ export function sizeLabel(n: SizeInput): SizeLabel {
       ["크기", n.logical_bytes],
       [exclusiveName, n.exclusive_bytes],
       [isSystem ? "Windows와 공유됨" : "공유", n.shared_bytes ?? 0],
+      ["미검증(최대치)", n.unverified_bytes > 0 ? n.unverified_bytes : null],
     ]);
     if (isSystem) {
       // WinSxS: neutral wording — "not shared with Windows" is not the same as "removable".

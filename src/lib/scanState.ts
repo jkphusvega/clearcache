@@ -13,14 +13,19 @@ export function applyEvent(result: ScanResult, e: ResultEvent): ScanResult {
     const nodes = result.nodes.slice();
     const n = nodes[e.node_id];
     if (!n) return result;
-    nodes[e.node_id] = {
-      ...n,
-      exclusive_bytes: e.exclusive_bytes,
-      shared_bytes: e.shared_bytes,
-      unverified_files: e.unverified_files,
-      logical_bytes: e.logical_bytes,
-      accounting: "done",
-    };
+    nodes[e.node_id] = e.failure
+      ? { ...n, accounting: "failed", accounting_failure: e.failure }
+      : {
+          ...n,
+          exclusive_bytes: e.exclusive_bytes,
+          shared_bytes: e.shared_bytes,
+          unverified_files: e.unverified_files,
+          unverified_bytes: e.unverified_bytes,
+          vanished_roots: e.vanished_roots,
+          accounting_failure: null,
+          logical_bytes: e.logical_bytes,
+          accounting: "done",
+        };
     return { ...result, nodes };
   }
   const leftover: AccountingState = e.completed ? "done" : "cancelled";
