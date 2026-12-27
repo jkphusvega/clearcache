@@ -3,8 +3,10 @@
 // (`dev-scan*.json`, audit C-1), would ship inside the app.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const dist = new URL("../dist/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+// fileURLToPath decodes spaces and non-ASCII names (fix review F-1).
+const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const allowed = (rel) => rel === "index.html" || /^assets\/[^/]+\.(js|css|svg|png|woff2?)$/.test(rel);
 
 function walk(dir, prefix = "") {

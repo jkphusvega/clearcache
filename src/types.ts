@@ -76,7 +76,8 @@ export type Blocked =
   | { kind: "contents_only" }
   | { kind: "small_items" }
   | { kind: "not_judged" }
-  | { kind: "rules_unavailable" };
+  | { kind: "rules_unavailable" }
+  | { kind: "repo_history" };
 
 export type BlockedGroup = "protected" | "sync_detection_failed" | "read_only" | "other";
 

@@ -2027,42 +2027,90 @@ fn m2_regression_rule_free_tree_unchanged() {
 #[path = "tests_m2_golden.rs"]
 mod m2_golden;
 
+/// Layout of the NTFS volume the golden file was written on (C: of the owner's PC): bytes per
+/// cluster and per MFT record. On-disk sizes depend on both: large files take whole clusters,
+/// small ones live inside their MFT record.
+const GOLDEN_LAYOUT: VolumeLayout = VolumeLayout {
+    cluster: 4096,
+    file_record: 1024,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VolumeLayout {
+    cluster: u32,
+    file_record: u32,
+}
+
+/// Layout of the volume holding the test fixtures (`FSCTL_GET_NTFS_VOLUME_DATA` on its root
+/// folder); `None` when it cannot be read or the volume is not NTFS.
+fn fixture_layout() -> Option<VolumeLayout> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
+    use windows::Win32::System::IO::DeviceIoControl;
+    let base = Path::new(crate::core::testzone::BASE);
+    let root = base.ancestors().last()?.to_string_lossy().into_owned();
+    unsafe {
+        let h = CreateFileW(
+            &HSTRING::from(root),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .ok()?;
+        let mut data = NTFS_VOLUME_DATA_BUFFER::default();
+        let mut got = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            FSCTL_GET_NTFS_VOLUME_DATA,
+            None,
+            0,
+            Some((&mut data as *mut NTFS_VOLUME_DATA_BUFFER).cast()),
+            std::mem::size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32,
+            Some(&mut got),
+            None,
+        );
+        let _ = CloseHandle(h);
+        ok.ok()?;
+        Some(VolumeLayout {
+            cluster: data.BytesPerCluster,
+            file_record: data.BytesPerFileRecordSegment,
+        })
+    }
+}
+
+#[test]
+fn m2_golden_fixture_layout_is_readable() {
+    // The fixtures live on C: of a test PC: NTFS, so the layout must be readable there. If
+    // it is not, the golden test would quietly skip its on-disk byte comparison.
+    let layout = fixture_layout().expect("FSCTL_GET_NTFS_VOLUME_DATA on the fixture volume");
+    assert!(
+        layout.cluster >= 512 && layout.file_record >= 1024,
+        "{layout:?}"
+    );
+}
+
 /// D17, T5 audit: the rule-free scan (walk and accounting) gives, row for row and field for
 /// field, what the M2 commit wrote for the same fixture (`testdata/m2_golden.json`, made by
 /// `scripts/bench/make_m2_golden.ps1`). Only M3's rest rows are left out.
-/// Bytes per cluster of the volume the golden file was written on (C: of the owner's PC).
-const GOLDEN_CLUSTER: u32 = 4096;
-
-/// Bytes per cluster of the volume holding the test fixtures.
-fn fixture_cluster() -> Option<u32> {
-    use windows::core::HSTRING;
-    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceW;
-    let base = Path::new(crate::core::testzone::BASE);
-    let root = base.ancestors().last()?.to_string_lossy().into_owned();
-    let (mut spc, mut bps) = (0u32, 0u32);
-    unsafe {
-        GetDiskFreeSpaceW(
-            &HSTRING::from(root),
-            Some(&mut spc),
-            Some(&mut bps),
-            None,
-            None,
-        )
-    }
-    .ok()?;
-    Some(spc * bps)
-}
-
 #[test]
 fn m2_golden_rule_free_output_matches_m2_commit() {
     let mut want: serde_json::Value =
         serde_json::from_str(include_str!("testdata/m2_golden.json")).unwrap();
     let mut got = m2_golden::scan_fixture();
-    // On-disk sizes follow the volume's cluster size: on another volume layout they differ
-    // without any regression (fix review G2), so only those two fields are left out there.
-    let cluster = fixture_cluster();
-    if cluster != Some(GOLDEN_CLUSTER) {
-        eprintln!("cluster {cluster:?} != {GOLDEN_CLUSTER}: exclusive/shared bytes not compared");
+    // On-disk sizes follow the volume's cluster and MFT record sizes: on another volume
+    // layout they differ without any regression (fix review G2, audit C-5), so only those two
+    // fields are left out there.
+    let layout = fixture_layout();
+    if layout != Some(GOLDEN_LAYOUT) {
+        eprintln!("layout {layout:?} != {GOLDEN_LAYOUT:?}: exclusive/shared bytes not compared");
         for v in [&mut want, &mut got] {
             for n in v["nodes"].as_array_mut().unwrap() {
                 n["exclusive_bytes"] = serde_json::Value::Null;
@@ -2158,8 +2206,194 @@ mod audit_c {
             );
         }
         for n in &failed.nodes {
-            assert!(n.blocked.is_some(), "row {} {:?} is selectable", n.id, n.path);
+            assert!(
+                n.blocked.is_some(),
+                "row {} {:?} is selectable",
+                n.id,
+                n.path
+            );
             assert!(failed.targets(n.id).is_err());
         }
+    }
+
+    /// C-3: a protected location that cannot be resolved is assumed to be in the user folder
+    /// only when its value says so. `%LOCALAPPDATA%` with no value (it may be redirected
+    /// anywhere) blocks every row, outside the user folder too; a value written inside the
+    /// user folder that cannot be put in comparison form still blocks only rows there.
+    #[test]
+    fn audit_c3_unresolved_location_bounds_by_its_value() {
+        use crate::core::protect::CanonPath;
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let moved = root.join("Local"); // %LOCALAPPDATA% redirected outside the profile
+        write_file(&moved.join(r"Packages\App\LocalCache\c.bin"), 10);
+        write_file(&home.join(r"stuff\x.bin"), 10);
+        write_file(&root.join(r"work\w.bin"), 10);
+        let det = SyncRootDetection::with_roots(Vec::new());
+        let base = env_for(&home);
+        let rules: Vec<_> = BuiltinRules::embedded().rules().unwrap().rules;
+        let scan = |ctx: ProtectContext| {
+            let mut c = cfg(root);
+            c.threshold = 1;
+            c.user_home = Some(home.clone());
+            c.rules = Some(Arc::new(RuleMatcher::new(&rules, &base)));
+            c.protect = Some(Arc::new(ctx));
+            walk_phase(&c, &det, &Progress::default()).unwrap().0
+        };
+        let blocked = |r: &ScanResult, p: PathBuf| {
+            r.nodes
+                .iter()
+                .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == p)
+                .unwrap_or_else(|| panic!("no folder row {p:?}"))
+                .blocked
+                .clone()
+        };
+        let unresolved =
+            |b: Option<Blocked>| matches!(b, Some(Blocked::ProtectionUnresolved { .. }));
+
+        // No value: everything is refused, the moved location and unrelated folders alike.
+        let (b, h) = (base.clone(), home.clone());
+        let ctx = ProtectContext::new(
+            move |k: &str| if k == "LOCALAPPDATA" { None } else { b(k) },
+            &det,
+        );
+        assert!(ctx.unresolved().iter().all(|u| u.everywhere));
+        let outside = CanonPath::new(&moved.join(r"Packages\App\LocalCache")).unwrap();
+        assert!(
+            ctx.unresolved_for(&outside).is_some(),
+            "check_item refuses it too"
+        );
+        let r = scan(ctx);
+        for p in [
+            moved.join(r"Packages\App\LocalCache"),
+            root.join("work"),
+            h.join("stuff"),
+        ] {
+            assert!(unresolved(blocked(&r, p.clone())), "{p:?}");
+        }
+
+        // A value inside the user folder that cannot be compared: only the user folder.
+        let (b, h2) = (base.clone(), home.clone());
+        let ctx = ProtectContext::new(
+            move |k: &str| {
+                if k == "LOCALAPPDATA" {
+                    Some(h2.join(r"AppData\Local\."))
+                } else {
+                    b(k)
+                }
+            },
+            &det,
+        );
+        assert!(!ctx.unresolved().is_empty() && ctx.unresolved().iter().all(|u| !u.everywhere));
+        let r = scan(ctx);
+        assert!(unresolved(blocked(&r, home.join("stuff"))));
+        assert_eq!(blocked(&r, root.join("work")), None);
+    }
+
+    /// C-4 (user 2026-12-01): a repository's `.git` folder is explain only, with its own
+    /// reason; the repository folder and the rest of its contents stay selectable. `check_item`
+    /// does not know rules or actions, so like the other action blocks this one is the scan's
+    /// and `targets`' (M4 reaches paths only through `targets`).
+    #[test]
+    fn audit_c4_git_folder_itself_is_not_selectable() {
+        use crate::core::rules::{Action, REPO_HISTORY_REASON};
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let repo = home.join("p3");
+        write_file(&repo.join(r".git\HEAD"), 10);
+        write_file(&repo.join(r".git\objects\pack.bin"), 5000);
+        write_file(&repo.join("package.json"), 10);
+        write_file(&repo.join(r"src\a.ts"), 10);
+        let env = env_for(&home);
+        let det = SyncRootDetection::with_roots(Vec::new());
+        let mut c = cfg(root);
+        c.threshold = 1;
+        c.user_home = Some(home.clone());
+        c.rules = Some(Arc::new(RuleMatcher::new(
+            &BuiltinRules::embedded().rules().unwrap().rules,
+            &env,
+        )));
+        c.protect = Some(Arc::new(ProtectContext::new(env.clone(), &det)));
+        let r = walk_phase(&c, &det, &Progress::default()).unwrap().0;
+        let row = |p: PathBuf| {
+            r.nodes
+                .iter()
+                .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == p)
+                .unwrap_or_else(|| panic!("no folder row {p:?}"))
+        };
+
+        let git = row(repo.join(".git"));
+        let v = git.verdict.as_ref().unwrap();
+        assert_eq!(
+            (v.action, v.reason.as_str()),
+            (Action::ExplainOnly, REPO_HISTORY_REASON)
+        );
+        assert_eq!(git.blocked, Some(Blocked::RepoHistory));
+        assert_eq!(
+            r.targets(git.id),
+            Err(NoTarget::Blocked(Blocked::RepoHistory))
+        );
+        // The repository as a whole, and its working files, can still be picked.
+        assert_eq!(r.targets(row(repo.clone()).id), Ok(vec![repo.clone()]));
+        assert!(r.targets(row(repo.join("src")).id).is_ok());
+    }
+
+    /// C-5: with rules on and rule folders in the tree, the root totals, file count and
+    /// skipped entries are what the rule-free (M2) scan gives; rules change rows and verdicts,
+    /// never what is counted.
+    #[test]
+    fn audit_c5_rules_do_not_change_root_totals() {
+        let fx = fixture();
+        let root = fx.path().to_path_buf();
+        let cleanup = m2_golden::build(&root);
+        write_file(&root.join(r"proj\package.json"), 10);
+        write_file(&root.join(r"proj\node_modules\pkg\index.js"), 3000);
+        write_file(&root.join(r"proj\node_modules\pkg\lib\more.js"), 2000);
+        write_file(&root.join(r"proj\.git\HEAD"), 10);
+        write_file(&root.join(r"proj\src\a.ts"), 1500);
+        write_file(&root.join(r"cache\.cache\x.bin"), 1200);
+
+        let scan = |c: &ScanConfig| {
+            scan_blocking(
+                c,
+                &SyncRootDetection::default(),
+                &Win32Opener,
+                &Progress::default(),
+            )
+            .expect("not cancelled")
+        };
+        let plain = scan(&m2_golden::config(&root));
+        let mut c = m2_golden::config(&root);
+        let env = env_for(c.user_home.as_deref().unwrap());
+        c.rules = Some(Arc::new(RuleMatcher::new(
+            &BuiltinRules::embedded().rules().unwrap().rules,
+            &env,
+        )));
+        c.protect = Some(Arc::new(ProtectContext::new(
+            env.clone(),
+            &SyncRootDetection::default(),
+        )));
+        let ruled = scan(&c);
+        drop(cleanup);
+
+        assert!(
+            ruled.nodes.iter().any(|n| n.rule_id.is_some()),
+            "a rule folder is in the tree"
+        );
+        let key = |r: &ScanResult| {
+            (
+                r.summary.total_logical_bytes,
+                r.summary.files,
+                r.summary.skipped_count,
+                r.summary.cloud_only_files,
+                r.nodes[0].logical_bytes,
+                r.nodes[0].tree_bytes,
+                r.nodes[0].exclusive_bytes,
+            )
+        };
+        assert_eq!(key(&ruled), key(&plain));
+        assert_eq!(ruled.skipped.len(), plain.skipped.len());
     }
 }

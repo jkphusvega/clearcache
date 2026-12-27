@@ -1,6 +1,6 @@
 # M3 계획 (초안): 규칙 DB + 등급 판정 + 시스템 폴더 보호
 
-> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". M3b는 `m3b` 브랜치: T9(2026-11-30) 완료, 감사 C(M3a 전체 재감사)의 C-1·C-2 반영(2026-12-01, "감사 C 반영"), 다음은 C-3~C-5와 T10(계산).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
+> **eng 리뷰 완료(2026-10-30). M3a T0·T1(2026-10-30)·T2·T3(2026-11-12) 완료, 보안 감사 13건, 2차 감사, 집중 검토 반영(2026-11-12~13, "보안 감사 반영"·"2차 보안 감사 반영"·"집중 검토"), M3a(T0~T8) 완료(2026-11-29): T5 감사 9건과 수정 검토 반영("T5 감사 반영"), T8 검증은 "T8 검증 기록". M3b는 `m3b` 브랜치: T9(2026-11-30) 완료, 감사 C(M3a 전체 재감사) C-1~C-5와 수정 검토 F-1 반영(2026-12-01, "감사 C 반영"), 다음은 T10(계산).** 결정 D1~D24와 Outside Voice 정정은 아래 "Eng 리뷰 (2026-10-30)"에 있고, 작업 순서는 "Implementation Tasks"(M3a T0~T8, M3b T9~T14)를 따른다. 미결 U2~U10은 eng 리뷰에서 정했다(U1, U11, U12는 남음).
 
 > **현재 상태 (2026-10-24): 초안, 범위 질문 Q1~Q5 결정 완료.** 승인 전에 `/plan-design-review`와 `/plan-eng-review`를 거친다. 구현은 시작하지 않았다.
 > - Q1~Q5는 사용자가 결정했다(아래 "결정됨"). 사용자 검토(2026-10-24)의 1~3번은 반영했다(자격 증명 보호 경로의 S2 전파, 모든 `**\` 규칙에 공통 적용하는 앱 설치 위치 제외 목록, 규칙 안 `.git` 비전파). SPEC v1.6에도 반영했다. 4~10번은 미결 U3~U9로 eng 리뷰에서 다룬다.
@@ -674,12 +674,18 @@ DESIGN.md                    화면 규칙 (디자인 리뷰 5A, T6에서 작성
 
 ## 감사 C 반영 (2026-12-01)
 
-감사 세션이 M3a 전체(`fea2e99`, 기준 `32e1962`)를 다시 감사한 결과([docs/audits/2026-11-30-m3a.md](../audits/2026-11-30-m3a.md), 중간 2·낮음 3, 높음 없음). 사용자 요청(감사 세션 전달)대로 C-1·C-2를 다른 일보다 먼저 고쳤다(`m3b` 브랜치). C-3~C-5는 그다음.
+감사 세션이 M3a 전체(`fea2e99`, 기준 `32e1962`)를 다시 감사한 결과([docs/audits/2026-11-30-m3a.md](../audits/2026-11-30-m3a.md), 중간 2·낮음 3, 높음 없음). 사용자 요청(감사 세션 전달)대로 C-1·C-2를 다른 일보다 먼저 고쳤고(`a2b8ff5`), 감사 세션의 수정 검토([2026-12-01-m3a-fix.md](../audits/2026-12-01-m3a-fix.md): 둘 다 막힘, 새 문제 F-1 낮음)를 받은 뒤 C-3~C-5와 F-1을 고쳤다. C-4는 사용자 결정(1번, `.git` 자체를 막음).
 
 | 항목 | 보고 내용 | 바꾼 것 | 확인 |
 | --- | --- | --- | --- |
 | C-1(중간, 배포 빌드) | 개발용 `public/dev-scan.json`(git만 무시)을 Vite가 `dist`로 복사해 배포본에 실림. 실제 사용자 폴더 스캔을 저장하면 경로가 나감 | 개발 데이터를 `dev/dev-scan.json`(폴더째 git 무시)으로 옮기고, `vite.config.ts`의 `publicDir`을 개발 서버일 때만 `dev`, 빌드일 때는 `false`로. `npm run build`(= `tauri build`의 `beforeBuildCommand`) 끝에 `scripts/check-dist.mjs`: `dist`에 `index.html`과 `assets/`의 js·css·그림·글꼴 외의 파일이나 `dev-scan` 이름이 있으면 빌드 실패 | `dist`에 `dev-scan.json`을 넣으면 검사가 실패(exit 1), 다시 빌드하면 `dist` = `index.html` + `assets/` 2개로 통과. 개발 서버의 `/dev-scan.json`은 그대로 200 |
 | C-2(중간, M3b 도달) | 규칙 불러오기에 실패하면(빈 규칙 + `rules_failed`) `%LOCALAPPDATA%\Programs\<앱>`(앱 제거 전용)과 Temp 폴더 전체가 선택 가능. 그 둘은 규칙 파일에만 있고 `rules_failed`는 경고 줄에만 쓰였음 | 새 이유 `Blocked::RulesUnavailable`("정리 규칙을 읽지 못해 고를 수 없습니다"). `TidyInput.rules_failed`이면 보호 이유가 없는 모든 판정 행을 이것으로 막는다(보호 이유가 있으면 그 이유가 앞). 경고 줄에 "아무것도 고를 수 없게 막았습니다"를 더함 | `audit_c::audit_c2_rules_failed_blocks_every_row`(감사 PoC `c2_rules_failed`를 옮김: 내장 규칙이면 `Downloads` 선택 가능·앱 폴더와 Temp 거부, 규칙 실패면 모든 행 막힘과 `targets` 거부). 고친 곳을 끄면 실패하는 것을 확인 |
+| C-3(낮음) | 해석하지 못한 보호 위치를 "사용자 폴더 안"으로만 가정해, 사용자 폴더 밖으로 옮겨진 `%LOCALAPPDATA%`·`%APPDATA%`는 막히지 않음 | `Unresolved.everywhere`를 위치의 값으로 정한다: 변수 값이 없거나 값이 사용자 폴더 밖이면(글자 비교, `..` 있으면 밖) 모든 경로를 막고, 값이 사용자 폴더 안인데 비교 형태로 못 바꾼 경우만 사용자 폴더 안을 막는다. 동기화 루트·개인 폴더도 같은 기준. `from_shell`은 `everywhere` 전체가 아니라 `%SystemRoot%` 항목만 지운다 | `audit_c::audit_c3_unresolved_location_bounds_by_its_value`(값 없음: 옮긴 위치·무관한 폴더·사용자 폴더 모두 막힘, `unresolved_for`도 같음 / 값이 안쪽: 밖의 `work`는 선택 가능). 고친 곳을 끄면 실패 |
+| C-4(낮음, 사용자 결정) | 저장소의 `.git` 폴더 자체가 "사용자 데이터"로 선택 가능 | `judge`: 이름이 `.git`인 폴더는 설명만(`ExplainOnly`, 이유 "git 저장소의 기록(.git)입니다…"). `blocked_for`: 그 행은 새 이유 `Blocked::RepoHistory`("저장소 기록(.git)은 따로 고를 수 없습니다. 저장소를 없애려면 저장소 폴더 전체를 고르세요"). 저장소 폴더와 작업 파일은 그대로 선택 가능. `check_item`은 규칙·action을 모르므로 다른 action 막힘처럼 스캔과 `targets`만 막는다(M4는 `targets`로만 경로를 얻음, 주석에 적음) | `audit_c::audit_c4_git_folder_itself_is_not_selectable`. 고친 곳을 끄면 실패 |
+| C-5(낮음) | 골든이 클러스터 크기만 보고 디스크 바이트를 비교(MFT 레코드 크기가 다르면 회귀 없이 실패). 규칙을 켠 경로의 합계 대조가 없음 | 골든 볼륨 배치를 `VolumeLayout { cluster: 4096, file_record: 1024 }`로 적고, 픽스처 볼륨의 값을 `FSCTL_GET_NTFS_VOLUME_DATA`로 읽어 둘 다 같을 때만 `exclusive`·`shared`를 비교(테스트 전용 `windows` 기능 `Win32_System_Ioctl`). 배치를 못 읽으면 비교가 조용히 빠지지 않게 읽기 테스트를 따로 둠. 골든 픽스처에 `node_modules`·`.git`·`.cache`를 더해 규칙 켬/끔의 루트 합계·파일 수·건너뜀·클라우드 수·확보량이 같은지 비교 | `m2_golden_fixture_layout_is_readable`, `m2_golden_rule_free_output_matches_m2_commit`, `audit_c::audit_c5_rules_do_not_change_root_totals` |
+| F-1(낮음, 수정 검토) | `scripts/check-dist.mjs`가 `URL.pathname`을 써서 공백·한글이 든 저장소 경로에서 `readdir` 실패 → 빌드가 늘 깨짐 | `fileURLToPath(new URL("../dist/", import.meta.url))` | `sp ace 한글` 폴더에 복사해 정상 `dist` 통과, `dev-scan.json`이 있으면 exit 1 |
+
+- 수정 검토 참고(고칠 필요 없음): 규칙이 실패하면 `RulesUnavailable`이 `SyncDetectionFailed`·`ProtectionUnresolved`보다 먼저라 칩 묶음이 "기타"로 간다. 규칙 실패 시 스캔 막힘과 `check_item`이 다르므로 M4도 `targets`만 입구로 쓴다(이미 M4 요구사항).
 
 ## 우려 사항 대응표
 

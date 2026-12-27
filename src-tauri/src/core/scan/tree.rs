@@ -67,6 +67,11 @@ pub enum Blocked {
     /// No verdict (no rules or no protection context): nothing is selectable by default
     /// (T5 audit 7).
     NotJudged,
+    /// A repository's `.git` folder (audit C-4): its whole history, explain only. The
+    /// repository folder itself stays selectable. Like the other action blocks this is the
+    /// scan's and `targets`' alone: `check_item` judges paths, not rules, so M4 reaches a
+    /// path only through `targets`.
+    RepoHistory,
     /// The built-in rules failed to load: "app uninstall only" and "Temp: old items only"
     /// live in the rules, so without them nothing is selectable (audit C-2, fail closed).
     RulesUnavailable,
@@ -248,13 +253,8 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                 }
                 virtual_verdicts[i] = Some(v);
             }
-            nodes[i].blocked = blocked_for(
-                &nodes[i],
-                &nodes[i].path,
-                Some(ctx),
-                input,
-                contents_only,
-            );
+            nodes[i].blocked =
+                blocked_for(&nodes[i], &nodes[i].path, Some(ctx), input, contents_only);
         }
     }
 
@@ -623,6 +623,12 @@ fn blocked_for(
     }
     if input.read_only_volume {
         return Some(Blocked::ReadOnlyVolume);
+    }
+    if v.action == Action::ExplainOnly
+        && x.kind == NodeKind::Folder
+        && crate::core::paths::eq_ci(&x.name, ".git")
+    {
+        return Some(Blocked::RepoHistory);
     }
     if v.action != Action::Quarantine {
         return Some(Blocked::NotQuarantine { action: v.action });

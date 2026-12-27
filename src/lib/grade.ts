@@ -182,6 +182,8 @@ export function blockedText(b: Blocked): string {
       return "표에 없는 작은 항목 모음입니다. 탐색기에서 확인하세요";
     case "not_judged":
       return "판정하지 못해 고를 수 없습니다";
+    case "repo_history":
+      return "저장소 기록(.git)은 따로 고를 수 없습니다. 저장소를 없애려면 저장소 폴더 전체를 고르세요";
     case "rules_unavailable":
       return "정리 규칙을 읽지 못해 고를 수 없습니다";
   }

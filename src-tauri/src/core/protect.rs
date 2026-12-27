@@ -536,9 +536,30 @@ fn credential_dir(comp: &str) -> Option<&'static str> {
 pub struct Unresolved {
     /// What was looked up (`%APPDATA%\Microsoft\Protect`, a sync root, `Documents`, …).
     pub what: String,
-    /// The Windows folder: no path can be cleared. Anything else lives in the user folder, so
-    /// only paths there are refused.
+    /// No path can be cleared: the Windows folder, or a location not known to be in the user
+    /// folder (its variable has no value, or the value points elsewhere, audit C-3). A
+    /// location whose text is in the user folder refuses only paths there.
     pub everywhere: bool,
+}
+
+/// `p` is, as written, the user folder or inside it (case-insensitive, no `..`). Used only for
+/// a location that cannot be put in comparison form, to bound what its gap blocks; anything
+/// not clearly inside counts as outside (fail closed, audit C-3).
+fn lexically_inside(home: Option<&Path>, p: &Path) -> bool {
+    let Some(home) = home else {
+        return false;
+    };
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let (h, s) = (norm(home), norm(p));
+    if h.is_empty() || s.split('\\').any(|c| c == "..") {
+        return false;
+    }
+    s == h || (s.starts_with(&h) && s.as_bytes().get(h.len()) == Some(&b'\\'))
 }
 
 /// Environment and sync roots a verdict depends on. Build a fresh one for each re-check.
@@ -550,6 +571,8 @@ pub struct ProtectContext {
     credential_dirs: Vec<CanonPath>,
     sync_roots: Vec<CanonPath>,
     sync_all_failed: bool,
+    /// `USERPROFILE` as given, for bounding the gap of an unresolved location.
+    home_text: Option<PathBuf>,
     /// Locations that could not be resolved. Kept instead of dropped, so the paths they would
     /// have protected are refused rather than left open (focused review 1·2).
     unresolved: Vec<Unresolved>,
@@ -559,13 +582,22 @@ impl ProtectContext {
     /// `env` resolves `SystemRoot`, `USERPROFILE`, `LOCALAPPDATA` and `APPDATA`. Tests pass a
     /// table; the app uses `from_system`, which reads them from the OS.
     pub fn new(env: impl Fn(&str) -> Option<PathBuf>, sync: &SyncRootDetection) -> Self {
+        let home_text = env("USERPROFILE");
         let mut ctx = Self {
             sync_all_failed: sync.all_failed,
+            home_text: home_text.clone(),
             ..Self::default()
         };
-        let mut resolve = |var: &str, rel: &str, everywhere: bool| {
-            let found = env(var).and_then(|p| CanonPath::new(&p.join(rel)));
+        // Unresolved: refuse paths in the user folder only when the location is written there;
+        // with no value, or a value elsewhere, refuse everything (audit C-3).
+        let mut resolve = |var: &str, rel: &str, system: bool| {
+            let value = env(var).map(|p| p.join(rel));
+            let found = value.as_deref().and_then(CanonPath::new);
             if found.is_none() {
+                let everywhere = system
+                    || !value
+                        .as_deref()
+                        .is_some_and(|v| lexically_inside(home_text.as_deref(), v));
                 ctx.unresolved.push(Unresolved {
                     what: if rel.is_empty() {
                         format!("%{var}%")
@@ -597,7 +629,7 @@ impl ProtectContext {
                 Some(c) => ctx.sync_roots.push(c),
                 None => ctx.unresolved.push(Unresolved {
                     what: r.clone(),
-                    everywhere: false,
+                    everywhere: !lexically_inside(ctx.home_text.as_deref(), Path::new(r)),
                 }),
             }
         }
@@ -616,7 +648,8 @@ impl ProtectContext {
     fn from_shell(env: impl Fn(&str) -> Option<PathBuf>, sync: &SyncRootDetection) -> Self {
         let home = env("USERPROFILE");
         let mut ctx = Self::new(env, sync);
-        ctx.unresolved.retain(|u| !u.everywhere);
+        // The Windows folder comes from the API below, not from the environment.
+        ctx.unresolved.retain(|u| u.what != "%SystemRoot%");
         ctx.system_root = paths::windows_dir().and_then(|w| CanonPath::new(&w));
         if ctx.system_root.is_none() {
             ctx.unresolved.push(Unresolved {
@@ -656,8 +689,10 @@ impl ProtectContext {
             match path.as_deref().and_then(CanonPath::new) {
                 Some(c) => self.personal_folders.push(c),
                 None => self.unresolved.push(Unresolved {
+                    everywhere: !path
+                        .as_deref()
+                        .is_some_and(|p| lexically_inside(self.home_text.as_deref(), p)),
                     what: path.map_or_else(|| name.to_string(), |p| p.display().to_string()),
-                    everywhere: false,
                 }),
             }
         }
@@ -689,8 +724,9 @@ impl ProtectContext {
         }
     }
 
-    /// The first unresolved location whose gap covers `path`: anything for the Windows folder,
-    /// paths in the user folder for the rest. Selection and `check_item` refuse such paths.
+    /// The first unresolved location whose gap covers `path`: anything for the Windows folder
+    /// and for locations not known to be in the user folder (audit C-3), paths in the user
+    /// folder for the rest. Selection and `check_item` refuse such paths.
     pub fn unresolved_for(&self, path: &CanonPath) -> Option<&Unresolved> {
         let in_home = self.user_home.as_ref().is_none_or(|h| path.starts_with(h));
         self.unresolved.iter().find(|u| u.everywhere || in_home)

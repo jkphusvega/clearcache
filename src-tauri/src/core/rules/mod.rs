@@ -286,6 +286,9 @@ fn fixed_reason(f: Fixed) -> &'static str {
     }
 }
 
+pub const REPO_HISTORY_REASON: &str =
+    "git 저장소의 기록(.git)입니다. 커밋 기록과 브랜치가 모두 들어 있습니다.";
+
 /// The reason for a folder below a pinned one: it is not the repository or the personal folder
 /// itself (T8, 검증 2: `src-tauri` read "git 저장소입니다").
 fn inside_reason(f: Fixed) -> &'static str {
@@ -350,6 +353,11 @@ pub fn judge(ctx: &ProtectContext, f: &Facts) -> Verdict {
     }
     if let Some(fixed) = f.fixed {
         return safety(Grade::UserData, Action::Quarantine, fixed_reason(fixed));
+    }
+    // A repository's `.git` itself holds its whole history: explain only (audit C-4, user
+    // 2026-12-01). The repository folder stays selectable for removing a repository on purpose.
+    if f.path.is_some_and(|p| p.ends_with(&[".git"])) {
+        return safety(Grade::UserData, Action::ExplainOnly, REPO_HISTORY_REASON);
     }
     // 2. Rules: the folder's own, then what it inherits. Pinning covers descendants that no
     // rule of their own matched, so it comes before an inherited rule.
