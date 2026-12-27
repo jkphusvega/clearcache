@@ -5,7 +5,7 @@
 
 import type { AccountingState, ScanEvent, ScanResult } from "../types";
 
-export type ResultEvent = Exclude<ScanEvent, { kind: "progress" }>;
+export type ResultEvent = Exclude<ScanEvent, { kind: "progress" } | { kind: "selection" }>;
 
 export function applyEvent(result: ScanResult, e: ResultEvent): ScanResult {
   if (e.generation !== result.summary.generation) return result;

@@ -1,0 +1,1033 @@
+//! M3b selection (T11): which rows are checked, the accounting queue behind them, and the
+//! selection total. The screen only draws what this sends (eng review D7: Rust decides).
+//!
+//! A row's life (plan "노드 하나의 선택·계산 상태"):
+//! ```text
+//!  press ─► blocked / parent checked ─► refused with the reason
+//!        └► M2 allow list done ─► Selected
+//!           M2 allow list pending ─► WaitingM2 ─► Selected (or Failed / Cancelled)
+//!           otherwise ─► Queued (N번째) ─► Running ─► Selected | Failed (D16) | Cancelled
+//!  press again: Selected/Queued/Running/WaitingM2 ─► empty;  Failed/Cancelled ─► queued again
+//! ```
+//! - One worker runs one job at a time (D5); a job's own scan runs in parallel inside.
+//! - Queue tiers (D7, D21): rows pressed one by one (in press order) → the total's disk recount
+//!   → group members (fewest files first) → rows checked right after the scan (fewest first).
+//! - Only `Selected` rows count toward the total (D13). The total comes from the kept results
+//!   (D18) unless a row without a kept list (M2 allow list) is among two or more, or the kept
+//!   keys pass the cap: then the union is recounted on disk as a tier-2 job (D21).
+//! - Everything carries the scan generation; a new scan drops the whole selection (D4).
+//!
+//! Paths come only from `ScanResult::roots` (`targets`), never from the screen (T5 audit 1).
+
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use super::accounting::{
+    self, union_total, AccountingUpdate, Failure, FileOpener, OnUnreadable, Root, Scope,
+    ScopeResult, SHARED_KEYS_CAP,
+};
+use super::events::EventBody;
+use super::rules::{Grade, VerdictSource};
+use super::scan::syncroots::SyncRootDetection;
+use super::scan::tree::{Blocked, NoTarget};
+use super::scan::{AccountingState, ScanResult};
+use super::session::{CancelToken, ScanSession};
+
+/// Queue tiers, earliest first (D7, D21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    Manual = 0,
+    Recount = 1,
+    Group = 2,
+    Auto = 3,
+}
+
+/// A row's state as the screen sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum RowState {
+    /// An M2 allow-listed folder: selected as soon as M2's result is in.
+    WaitingM2,
+    /// "대기 중 (N번째)", N from 1 with no gaps over the queued rows.
+    Queued {
+        position: u32,
+    },
+    /// "확보량 계산 중".
+    Running,
+    Selected,
+    /// "취소됨": pressing again recalculates.
+    Cancelled,
+    /// "확보량 계산 실패": pressing again recalculates (D16).
+    Failed {
+        failure: Failure,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum St {
+    WaitingM2,
+    Queued(u64),
+    Running(u64),
+    Selected,
+    Cancelled,
+    Failed(Failure),
+}
+
+impl St {
+    /// Checked: counts as the row's parent being checked, and as "in" for a group.
+    fn active(self) -> bool {
+        !matches!(self, St::Cancelled | St::Failed(_))
+    }
+}
+
+struct Row {
+    st: St,
+    /// Checked right after the scan (3B "자동"); cleared for good once the user unchecks it.
+    auto: bool,
+}
+
+/// Why a press is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Refusal {
+    /// The request is for another scan (D4).
+    StaleGeneration,
+    NoScan,
+    NoSuchRow,
+    /// A Temp virtual row without members (a bug).
+    NoMembers,
+    Blocked {
+        blocked: Blocked,
+    },
+    /// A folder above it is checked (parent and child are never both selected).
+    ParentSelected,
+    /// No member of the group can be selected; why, by reason.
+    GroupBlocked {
+        reasons: Vec<GroupBlock>,
+    },
+}
+
+/// Why a group member cannot be selected now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum MemberBlock {
+    Blocked { blocked: Blocked },
+    ParentSelected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupBlock {
+    pub reason: MemberBlock,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupCheck {
+    None,
+    Some,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GroupView {
+    pub id: u32,
+    pub check: GroupCheck,
+    /// Members checked (selected or on their way).
+    pub checked: u32,
+    /// Members waiting or being calculated ("계산 중 N개").
+    pub calculating: u32,
+    /// Members not checked that a press would check.
+    pub selectable: u32,
+    /// Members that cannot be selected now, by reason ("K개 선택 불가").
+    pub blocked: Vec<GroupBlock>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TotalStatus {
+    Exact,
+    /// "합계 계산 중": the union is being recounted on disk (D21). The bytes are the selected
+    /// rows' own exclusive bytes, a lower bound.
+    Recounting,
+    /// The recount was cancelled; the bytes are the lower bound.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TotalView {
+    /// "비우면 N 확보 (확정)".
+    pub exclusive_bytes: u64,
+    /// "+ 미검증 M (최대치)" (Q3).
+    pub unverified_bytes: u64,
+    pub selected: u32,
+    /// "계산 중 N개 (합계에 아직 없음)" (D13).
+    pub calculating: u32,
+    pub status: TotalStatus,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RowView {
+    pub id: u32,
+    pub state: RowState,
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SelectionView {
+    /// Every row with a state, by id.
+    pub rows: Vec<RowView>,
+    pub groups: Vec<GroupView>,
+    pub total: TotalView,
+    /// The "미리 골라 두었습니다" line (3B): off once the user changes any check.
+    pub auto_notice: bool,
+}
+
+/// What the selection knows about each row, fixed at the start (the scan is a snapshot).
+struct Info {
+    parent: Option<u32>,
+    blocked: Option<Blocked>,
+    files: u64,
+    roots: Result<Vec<Root>, NoTarget>,
+    /// Checked right after the scan: a built-in rule's "안전" verdict (3B).
+    default_checked: bool,
+}
+
+enum JobTarget {
+    Row(u32),
+    Recount { version: u64, scope: Scope },
+}
+
+struct Job {
+    seq: u64,
+    tier: Tier,
+    files: u64,
+    target: JobTarget,
+    token: CancelToken,
+}
+
+impl Job {
+    fn key(&self) -> (Tier, u64, u64) {
+        match self.tier {
+            Tier::Manual | Tier::Recount => (self.tier, 0, self.seq),
+            Tier::Group | Tier::Auto => (self.tier, self.files, self.seq),
+        }
+    }
+}
+
+enum Recount {
+    None,
+    /// Queued or running for that selection version.
+    Pending(u64),
+    Done {
+        version: u64,
+        total: AccountingUpdate,
+    },
+    Cancelled(u64),
+}
+
+pub struct Selection {
+    generation: u64,
+    info: Vec<Info>,
+    groups: Vec<(u32, Vec<u32>)>,
+    rows: BTreeMap<u32, Row>,
+    /// Results of finished jobs and M2, by row; a row checked again reuses its result.
+    results: HashMap<u32, Kept>,
+    queue: Vec<Job>,
+    /// The running job: its sequence number, token, and whether it is the total's recount.
+    running: Option<(u64, CancelToken, bool)>,
+    next_seq: u64,
+    worker: bool,
+    /// Bumped whenever the set of selected rows changes.
+    version: u64,
+    recount: Recount,
+    auto_notice: bool,
+    opener: Arc<dyn FileOpener + Send>,
+    sync: SyncRootDetection,
+    max_depth: usize,
+    /// Kept-key cap before the total is recounted on disk (D18); tests lower it.
+    cap: usize,
+    /// Tests: hold the worker so several jobs can queue up first.
+    paused: bool,
+    #[cfg(test)]
+    ran: Vec<Ran>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ran {
+    Row(u32),
+    Recount,
+}
+
+#[derive(Clone)]
+struct Kept {
+    result: ScopeResult,
+    /// `false` for an M2 result: no kept shared-file list (D21).
+    has_list: bool,
+}
+
+pub struct StartOptions {
+    pub opener: Arc<dyn FileOpener + Send>,
+    pub sync: SyncRootDetection,
+    pub max_depth: usize,
+    /// Check the "안전" rows right after the scan (3B). Off in some tests.
+    pub auto_check: bool,
+    pub paused: bool,
+}
+
+impl Selection {
+    fn new(generation: u64, r: &ScanResult, o: StartOptions) -> Self {
+        let info = r
+            .nodes
+            .iter()
+            .map(|n| Info {
+                parent: n.parent_id,
+                blocked: n.blocked.clone(),
+                files: n.files.unwrap_or(0),
+                roots: r.roots(n.id),
+                default_checked: n
+                    .verdict
+                    .as_ref()
+                    .is_some_and(|v| v.source == VerdictSource::Rule && v.grade == Grade::Safe),
+            })
+            .collect();
+        Selection {
+            generation,
+            info,
+            groups: r.groups.iter().map(|g| (g.id, g.members.clone())).collect(),
+            rows: BTreeMap::new(),
+            results: HashMap::new(),
+            queue: Vec::new(),
+            running: None,
+            next_seq: 0,
+            worker: false,
+            version: 0,
+            recount: Recount::None,
+            auto_notice: false,
+            opener: o.opener,
+            sync: o.sync,
+            max_depth: o.max_depth,
+            cap: SHARED_KEYS_CAP,
+            paused: o.paused,
+            #[cfg(test)]
+            ran: Vec::new(),
+        }
+    }
+
+    fn active(&self, id: u32) -> bool {
+        self.rows.get(&id).is_some_and(|r| r.st.active())
+    }
+
+    fn has_active_ancestor(&self, id: u32) -> bool {
+        let mut p = self.info[id as usize].parent;
+        while let Some(x) = p {
+            if self.active(x) {
+                return true;
+            }
+            p = self.info[x as usize].parent;
+        }
+        false
+    }
+
+    fn is_below(&self, id: u32, ancestor: u32) -> bool {
+        let mut p = self.info[id as usize].parent;
+        while let Some(x) = p {
+            if x == ancestor {
+                return true;
+            }
+            p = self.info[x as usize].parent;
+        }
+        false
+    }
+
+    fn check_selectable(&self, id: u32) -> Result<(), Refusal> {
+        let info = self.info.get(id as usize).ok_or(Refusal::NoSuchRow)?;
+        if let Some(b) = &info.blocked {
+            return Err(Refusal::Blocked { blocked: b.clone() });
+        }
+        match &info.roots {
+            Ok(_) => {}
+            Err(NoTarget::Blocked(b)) => return Err(Refusal::Blocked { blocked: b.clone() }),
+            Err(NoTarget::NoSuchRow) => return Err(Refusal::NoSuchRow),
+            Err(NoTarget::NoMembers) => return Err(Refusal::NoMembers),
+        }
+        if self.has_active_ancestor(id) {
+            return Err(Refusal::ParentSelected);
+        }
+        Ok(())
+    }
+
+    fn member_block(&self, id: u32) -> Option<MemberBlock> {
+        match self.check_selectable(id) {
+            Ok(()) => None,
+            Err(Refusal::ParentSelected) => Some(MemberBlock::ParentSelected),
+            Err(Refusal::Blocked { blocked }) => Some(MemberBlock::Blocked { blocked }),
+            Err(_) => Some(MemberBlock::Blocked {
+                blocked: Blocked::NotJudged,
+            }),
+        }
+    }
+
+    /// Unchecks a row and drops its job.
+    fn remove(&mut self, id: u32) {
+        let Some(row) = self.rows.remove(&id) else {
+            return;
+        };
+        match row.st {
+            St::Queued(seq) => {
+                if let Some(i) = self.queue.iter().position(|j| j.seq == seq) {
+                    self.queue.remove(i).token.cancel();
+                }
+            }
+            St::Running(seq) => {
+                if let Some((s, t, _)) = &self.running {
+                    if *s == seq {
+                        t.cancel();
+                    }
+                }
+            }
+            St::Selected => self.version += 1,
+            _ => {}
+        }
+    }
+
+    /// Checks a selectable row: unchecks everything below it (parent check, D5), then
+    /// selects it from a known result or queues a job.
+    fn add(&mut self, session: &ScanSession, id: u32, tier: Tier, auto: bool) {
+        let below: Vec<u32> = self
+            .rows
+            .keys()
+            .copied()
+            .filter(|x| self.is_below(*x, id))
+            .collect();
+        for x in below {
+            self.remove(x);
+        }
+        self.rows.remove(&id);
+        if self.results.contains_key(&id) {
+            self.rows.insert(
+                id,
+                Row {
+                    st: St::Selected,
+                    auto,
+                },
+            );
+            self.version += 1;
+            return;
+        }
+        // An M2 allow-listed folder waits for M2 instead of a job of its own (D5).
+        let m2 = session.with_node(self.generation, id, |n| {
+            (n.accounting, n.exclusive_bytes.is_some())
+        });
+        match m2 {
+            Some((AccountingState::Pending, _)) => {
+                self.rows.insert(
+                    id,
+                    Row {
+                        st: St::WaitingM2,
+                        auto,
+                    },
+                );
+                return;
+            }
+            Some((AccountingState::Done, true)) => {
+                if let Some(u) = session.with_node(self.generation, id, m2_update) {
+                    self.results.insert(id, m2_kept(u));
+                    self.rows.insert(
+                        id,
+                        Row {
+                            st: St::Selected,
+                            auto,
+                        },
+                    );
+                    self.version += 1;
+                    return;
+                }
+            }
+            _ => {}
+        }
+        let Some(token) = session.register_job(self.generation) else {
+            return;
+        };
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.queue.push(Job {
+            seq,
+            tier,
+            files: self.info[id as usize].files,
+            target: JobTarget::Row(id),
+            token,
+        });
+        self.queue.sort_by_key(Job::key);
+        self.rows.insert(
+            id,
+            Row {
+                st: St::Queued(seq),
+                auto,
+            },
+        );
+    }
+
+    /// Decides how the total is made and queues a disk recount when the kept lists cannot
+    /// give it (D18, D21). A queued recount for an older selection is replaced.
+    fn refresh_total(&mut self, session: &ScanSession) {
+        let selected: Vec<u32> = self.selected_ids();
+        let needs_disk = selected.len() >= 2 && {
+            let lists = selected.iter().all(|id| self.results[id].has_list);
+            let keys: usize = selected
+                .iter()
+                .map(|id| self.results[id].result.shared_files.len())
+                .sum();
+            !lists || keys > self.cap
+        };
+        let current = match self.recount {
+            Recount::Pending(v) | Recount::Cancelled(v) => v == self.version,
+            Recount::Done { version, .. } => version == self.version,
+            Recount::None => false,
+        };
+        if !needs_disk || current {
+            if !needs_disk {
+                self.drop_recount();
+            }
+            return;
+        }
+        self.drop_recount();
+        let roots: Vec<Root> = selected
+            .iter()
+            .filter_map(|id| self.info[*id as usize].roots.as_ref().ok())
+            .flatten()
+            .cloned()
+            .collect();
+        let Some(token) = session.register_job(self.generation) else {
+            return;
+        };
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.queue.push(Job {
+            seq,
+            tier: Tier::Recount,
+            files: 0,
+            target: JobTarget::Recount {
+                version: self.version,
+                scope: Scope {
+                    node_id: u32::MAX,
+                    roots,
+                    nodes: Vec::new(),
+                    unreadable: OnUnreadable::Skip,
+                },
+            },
+            token,
+        });
+        self.queue.sort_by_key(Job::key);
+        self.recount = Recount::Pending(self.version);
+    }
+
+    /// Drops a queued recount; a running one is cancelled (its selection is gone).
+    fn drop_recount(&mut self) {
+        if let Some(i) = self
+            .queue
+            .iter()
+            .position(|j| matches!(j.target, JobTarget::Recount { .. }))
+        {
+            self.queue.remove(i).token.cancel();
+        }
+        if matches!(self.recount, Recount::Pending(v) if v != self.version) {
+            if let Some((_, t, true)) = &self.running {
+                t.cancel();
+            }
+        }
+        self.recount = Recount::None;
+    }
+
+    fn selected_ids(&self) -> Vec<u32> {
+        self.rows
+            .iter()
+            .filter(|(_, r)| r.st == St::Selected)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    fn total(&self) -> TotalView {
+        let selected = self.selected_ids();
+        let calculating = self
+            .rows
+            .values()
+            .filter(|r| matches!(r.st, St::Queued(_) | St::Running(_) | St::WaitingM2))
+            .count() as u32;
+        let kept: Vec<&ScopeResult> = selected.iter().map(|id| &self.results[id].result).collect();
+        let lower = || {
+            let mut t = (0u64, 0u64);
+            for r in &kept {
+                t.0 += r.total.exclusive_bytes;
+                t.1 += r.total.unverified_bytes;
+            }
+            t
+        };
+        let (status, (excl, unver)) = match &self.recount {
+            Recount::Done { version, total } if *version == self.version => (
+                TotalStatus::Exact,
+                (total.exclusive_bytes, total.unverified_bytes),
+            ),
+            Recount::Pending(v) if *v == self.version => (TotalStatus::Recounting, lower()),
+            Recount::Cancelled(v) if *v == self.version => (TotalStatus::Cancelled, lower()),
+            _ => {
+                let t = union_total(&kept);
+                (TotalStatus::Exact, (t.exclusive_bytes, t.unverified_bytes))
+            }
+        };
+        TotalView {
+            exclusive_bytes: excl,
+            unverified_bytes: unver,
+            selected: selected.len() as u32,
+            calculating,
+            status,
+        }
+    }
+
+    fn view(&self) -> SelectionView {
+        let mut position = HashMap::new();
+        let mut n = 0u32;
+        for j in &self.queue {
+            if let JobTarget::Row(id) = j.target {
+                n += 1;
+                position.insert(id, n);
+            }
+        }
+        let rows = self
+            .rows
+            .iter()
+            .map(|(id, r)| RowView {
+                id: *id,
+                state: match r.st {
+                    St::WaitingM2 => RowState::WaitingM2,
+                    St::Queued(_) => RowState::Queued {
+                        position: position.get(id).copied().unwrap_or(0),
+                    },
+                    St::Running(_) => RowState::Running,
+                    St::Selected => RowState::Selected,
+                    St::Cancelled => RowState::Cancelled,
+                    St::Failed(failure) => RowState::Failed { failure },
+                },
+                auto: r.auto,
+            })
+            .collect();
+        let groups = self
+            .groups
+            .iter()
+            .map(|(gid, members)| self.group_view(*gid, members))
+            .collect();
+        SelectionView {
+            rows,
+            groups,
+            total: self.total(),
+            auto_notice: self.auto_notice,
+        }
+    }
+
+    fn group_view(&self, id: u32, members: &[u32]) -> GroupView {
+        let (mut checked, mut calculating, mut selectable) = (0, 0, 0);
+        let mut blocked: Vec<GroupBlock> = Vec::new();
+        for m in members {
+            if self.active(*m) {
+                checked += 1;
+                if !matches!(self.rows[m].st, St::Selected) {
+                    calculating += 1;
+                }
+                continue;
+            }
+            match self.member_block(*m) {
+                None => selectable += 1,
+                Some(reason) => match blocked.iter_mut().find(|b| b.reason == reason) {
+                    Some(b) => b.count += 1,
+                    None => blocked.push(GroupBlock { reason, count: 1 }),
+                },
+            }
+        }
+        // As the row shows it: "N개 중 M개 선택" is partial while any member is unchecked.
+        let check = if checked == 0 {
+            GroupCheck::None
+        } else if checked as usize == members.len() {
+            GroupCheck::All
+        } else {
+            GroupCheck::Some
+        };
+        GroupView {
+            id,
+            check,
+            checked,
+            calculating,
+            selectable,
+            blocked,
+        }
+    }
+}
+
+fn m2_update(n: &super::scan::FlatNode) -> AccountingUpdate {
+    AccountingUpdate {
+        node_id: n.id,
+        exclusive_bytes: n.exclusive_bytes.unwrap_or(0),
+        shared_bytes: n.shared_bytes.unwrap_or(0),
+        unverified_files: n.unverified_files,
+        unverified_bytes: n.unverified_bytes,
+        logical_bytes: n.logical_bytes.unwrap_or(0),
+        vanished_roots: n.vanished_roots,
+        failure: None,
+    }
+}
+
+fn m2_kept(u: AccountingUpdate) -> Kept {
+    Kept {
+        result: ScopeResult {
+            total: u,
+            nested: Vec::new(),
+            shared_files: HashMap::new(),
+        },
+        has_list: false,
+    }
+}
+
+/// Starts the selection of a scan whose result is stored: checks the "안전" rows (3B) and
+/// starts the worker.
+pub fn start(session: &Arc<ScanSession>, generation: u64, o: StartOptions) {
+    let auto_check = o.auto_check;
+    let Some(mut sel) = session.with_result(generation, |r| Selection::new(generation, r, o))
+    else {
+        return;
+    };
+    if auto_check {
+        for id in 0..sel.info.len() as u32 {
+            if sel.info[id as usize].default_checked && sel.check_selectable(id).is_ok() {
+                sel.add(session, id, Tier::Auto, true);
+            }
+        }
+        sel.auto_notice = !sel.rows.is_empty();
+    }
+    sel.refresh_total(session);
+    let view = sel.view();
+    let spawn = claim_worker(&mut sel);
+    {
+        let mut slot = session.selection.lock().unwrap();
+        // A newer scan may have started meanwhile.
+        if session.generation() != generation {
+            return;
+        }
+        *slot = Some(sel);
+    }
+    session.emit(generation, EventBody::Selection(view));
+    if spawn {
+        spawn_worker(session.clone(), generation);
+    }
+}
+
+fn claim_worker(sel: &mut Selection) -> bool {
+    if sel.worker || sel.paused || sel.queue.is_empty() {
+        return false;
+    }
+    sel.worker = true;
+    true
+}
+
+/// Runs `f` on the current selection of `generation`, then refreshes the total, sends the
+/// view and starts the worker if work is queued.
+fn change<T>(
+    session: &Arc<ScanSession>,
+    generation: u64,
+    f: impl FnOnce(&mut Selection, &ScanSession) -> Result<T, Refusal>,
+) -> Result<SelectionView, Refusal> {
+    let (view, spawn) = {
+        let mut slot = session.selection.lock().unwrap();
+        let sel = match slot.as_mut() {
+            Some(s) if s.generation == generation => s,
+            Some(_) => return Err(Refusal::StaleGeneration),
+            None if session.generation() != generation => return Err(Refusal::StaleGeneration),
+            None => return Err(Refusal::NoScan),
+        };
+        f(sel, session)?;
+        sel.refresh_total(session);
+        (sel.view(), claim_worker(sel))
+    };
+    session.emit(generation, EventBody::Selection(view.clone()));
+    if spawn {
+        spawn_worker(session.clone(), generation);
+    }
+    Ok(view)
+}
+
+/// A checkbox press on one row (D4: refused for another generation).
+pub fn toggle_select(
+    session: &Arc<ScanSession>,
+    generation: u64,
+    id: u32,
+) -> Result<SelectionView, Refusal> {
+    change(session, generation, |sel, s| {
+        sel.auto_notice = false;
+        match sel.rows.get(&id).map(|r| r.st) {
+            Some(st) if st.active() => {
+                sel.remove(id);
+                Ok(())
+            }
+            _ => {
+                sel.check_selectable(id)?;
+                sel.add(s, id, Tier::Manual, false);
+                Ok(())
+            }
+        }
+    })
+}
+
+/// A press on a group row (D7): checks every member that can still be checked; when none is
+/// left, unchecks them all. Refused with the reasons when no member can be checked at all.
+/// No warning dialog: groups hold no user data.
+pub fn toggle_group(
+    session: &Arc<ScanSession>,
+    generation: u64,
+    group_id: u32,
+) -> Result<SelectionView, Refusal> {
+    change(session, generation, |sel, s| {
+        let members = sel
+            .groups
+            .iter()
+            .find(|(g, _)| *g == group_id)
+            .map(|(_, m)| m.clone())
+            .ok_or(Refusal::NoSuchRow)?;
+        let v = sel.group_view(group_id, &members);
+        if v.checked == 0 && v.selectable == 0 {
+            return Err(Refusal::GroupBlocked { reasons: v.blocked });
+        }
+        sel.auto_notice = false;
+        if v.selectable > 0 {
+            for m in members {
+                if !sel.active(m) && sel.check_selectable(m).is_ok() {
+                    sel.add(s, m, Tier::Group, false);
+                }
+            }
+        } else {
+            for m in members {
+                if sel.active(m) {
+                    sel.remove(m);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// [미리 고른 것 해제] (3B): unchecks the rows still marked "자동"; the user's own stay.
+pub fn clear_auto(session: &Arc<ScanSession>, generation: u64) -> Result<SelectionView, Refusal> {
+    change(session, generation, |sel, _| {
+        let auto: Vec<u32> = sel
+            .rows
+            .iter()
+            .filter(|(_, r)| r.auto)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in auto {
+            sel.remove(id);
+        }
+        sel.auto_notice = false;
+        Ok(())
+    })
+}
+
+pub fn view(session: &ScanSession) -> Option<SelectionView> {
+    session.selection.lock().unwrap().as_ref().map(|s| s.view())
+}
+
+/// M2's result for a row waiting on it (called by `ScanSession::apply`).
+pub(crate) fn on_m2_update(session: &ScanSession, generation: u64, u: &AccountingUpdate) {
+    let view = {
+        let mut slot = session.selection.lock().unwrap();
+        let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+            return;
+        };
+        let Some(row) = sel.rows.get_mut(&u.node_id) else {
+            return;
+        };
+        if row.st != St::WaitingM2 {
+            return;
+        }
+        match u.failure {
+            Some(f) => row.st = St::Failed(f),
+            None => {
+                row.st = St::Selected;
+                sel.results.insert(u.node_id, m2_kept(u.clone()));
+                sel.version += 1;
+            }
+        }
+        sel.refresh_total(session);
+        sel.view()
+    };
+    session.emit(generation, EventBody::Selection(view));
+}
+
+/// M2 stopped before a waiting row's result came in: it becomes "취소됨".
+pub(crate) fn on_m2_cancelled(session: &ScanSession, generation: u64) {
+    let view = {
+        let mut slot = session.selection.lock().unwrap();
+        let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+            return;
+        };
+        let mut any = false;
+        for r in sel.rows.values_mut() {
+            if r.st == St::WaitingM2 {
+                r.st = St::Cancelled;
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        sel.view()
+    };
+    session.emit(generation, EventBody::Selection(view));
+}
+
+/// The single worker (D5): takes the next job, runs it outside the lock, records the result.
+fn spawn_worker(session: Arc<ScanSession>, generation: u64) {
+    std::thread::spawn(move || worker(&session, generation));
+}
+
+fn worker(session: &Arc<ScanSession>, generation: u64) {
+    loop {
+        // Take the next job, or stop.
+        let (job, scope, opener, sync, max_depth, view) = {
+            let mut slot = session.selection.lock().unwrap();
+            let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+                return;
+            };
+            if sel.queue.is_empty() || sel.paused {
+                sel.worker = false;
+                return;
+            }
+            let job = sel.queue.remove(0);
+            if job.token.is_cancelled() {
+                // Cancelled while queued (cancel button): never opened (D5).
+                if let JobTarget::Row(id) = job.target {
+                    if let Some(r) = sel.rows.get_mut(&id) {
+                        if r.st == St::Queued(job.seq) {
+                            r.st = St::Cancelled;
+                        }
+                    }
+                } else {
+                    sel.recount = Recount::Cancelled(sel.version);
+                }
+                let view = sel.view();
+                drop(slot);
+                session.emit(generation, EventBody::Selection(view));
+                continue;
+            }
+            let scope = match &job.target {
+                JobTarget::Row(id) => {
+                    if let Some(r) = sel.rows.get_mut(id) {
+                        r.st = St::Running(job.seq);
+                    }
+                    let roots = sel.info[*id as usize].roots.clone().unwrap_or_default();
+                    Scope {
+                        node_id: *id,
+                        roots,
+                        nodes: Vec::new(),
+                        unreadable: OnUnreadable::Fail,
+                    }
+                }
+                JobTarget::Recount { scope, .. } => scope.clone(),
+            };
+            #[cfg(test)]
+            sel.ran.push(match job.target {
+                JobTarget::Row(id) => Ran::Row(id),
+                JobTarget::Recount { .. } => Ran::Recount,
+            });
+            let is_recount = matches!(job.target, JobTarget::Recount { .. });
+            sel.running = Some((job.seq, job.token.clone(), is_recount));
+            (
+                job,
+                scope,
+                sel.opener.clone(),
+                sel.sync.clone(),
+                sel.max_depth,
+                sel.view(),
+            )
+        };
+        session.emit(generation, EventBody::Selection(view));
+
+        let out = accounting::account(
+            &scope,
+            opener.as_ref(),
+            &sync,
+            max_depth,
+            job.token.progress(),
+        );
+
+        let mut apply: Option<AccountingUpdate> = None;
+        let view = {
+            let mut slot = session.selection.lock().unwrap();
+            let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+                return;
+            };
+            sel.running = None;
+            match job.target {
+                JobTarget::Row(id) => {
+                    let mine = sel
+                        .rows
+                        .get(&id)
+                        .is_some_and(|r| r.st == St::Running(job.seq));
+                    if mine {
+                        let row = sel.rows.get_mut(&id).unwrap();
+                        match out {
+                            None => row.st = St::Cancelled,
+                            Some(Err(f)) => {
+                                row.st = St::Failed(f);
+                                apply = Some(AccountingUpdate {
+                                    node_id: id,
+                                    exclusive_bytes: 0,
+                                    shared_bytes: 0,
+                                    unverified_files: 0,
+                                    unverified_bytes: 0,
+                                    logical_bytes: 0,
+                                    vanished_roots: 0,
+                                    failure: Some(f),
+                                });
+                            }
+                            Some(Ok(r)) => {
+                                row.st = St::Selected;
+                                apply = Some(r.total.clone());
+                                sel.results.insert(
+                                    id,
+                                    Kept {
+                                        result: r,
+                                        has_list: true,
+                                    },
+                                );
+                                sel.version += 1;
+                            }
+                        }
+                    }
+                }
+                JobTarget::Recount { version, .. } => {
+                    if version == sel.version {
+                        sel.recount = match out {
+                            Some(Ok(r)) => Recount::Done {
+                                version,
+                                total: r.total,
+                            },
+                            _ => Recount::Cancelled(version),
+                        };
+                    }
+                }
+            }
+            sel.refresh_total(session);
+            sel.view()
+        };
+        // The size column shows the row's own result (D22: calculated because it was checked).
+        if let Some(u) = apply {
+            if session.apply(generation, &u) {
+                session.emit(generation, EventBody::Accounting(u));
+            }
+        }
+        session.emit(generation, EventBody::Selection(view));
+    }
+}
+
+#[cfg(test)]
+mod tests;

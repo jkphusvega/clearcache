@@ -218,9 +218,61 @@ export interface AccountingUpdate {
   failure: AccountingFailure | null;
 }
 
+/** A row's selection state (T11, Rust `selection.rs`). */
+export type RowState =
+  | { kind: "waiting_m2" }
+  | { kind: "queued"; position: number }
+  | { kind: "running" }
+  | { kind: "selected" }
+  | { kind: "cancelled" }
+  | { kind: "failed"; failure: AccountingFailure };
+
+export type MemberBlock = { kind: "blocked"; blocked: Blocked } | { kind: "parent_selected" };
+
+export interface GroupBlock {
+  reason: MemberBlock;
+  count: number;
+}
+
+export interface GroupView {
+  id: number;
+  check: "none" | "some" | "all";
+  checked: number;
+  calculating: number;
+  selectable: number;
+  blocked: GroupBlock[];
+}
+
+export interface TotalView {
+  exclusive_bytes: number;
+  unverified_bytes: number;
+  selected: number;
+  calculating: number;
+  /** "recounting" = "합계 계산 중" (D21); the bytes are then a lower bound. */
+  status: "exact" | "recounting" | "cancelled";
+}
+
+export interface SelectionView {
+  rows: { id: number; state: RowState; auto: boolean }[];
+  groups: GroupView[];
+  total: TotalView;
+  auto_notice: boolean;
+}
+
+/** Why `toggle_select` / `toggle_group` refused a press. */
+export type Refusal =
+  | { kind: "stale_generation" }
+  | { kind: "no_scan" }
+  | { kind: "no_such_row" }
+  | { kind: "no_members" }
+  | { kind: "blocked"; blocked: Blocked }
+  | { kind: "parent_selected" }
+  | { kind: "group_blocked"; reasons: GroupBlock[] };
+
 /** Every event carries the scan generation it belongs to (eng review D4). */
 export type ScanEvent = { generation: number } & (
   | ({ kind: "progress" } & ScanProgress)
   | ({ kind: "accounting" } & AccountingUpdate)
   | { kind: "accounting_done"; completed: boolean; accounting_ms: number }
+  | ({ kind: "selection" } & SelectionView)
 );

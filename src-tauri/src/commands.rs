@@ -11,6 +11,7 @@ use crate::core::scan::progress::{ProgressSink, Reporter, ScanProgress};
 use crate::core::scan::{
     self, syncroots, PhaseStatus, ScanConfig, ScanResult, ScanSummary, DEFAULT_THRESHOLD,
 };
+use crate::core::selection::{self, Refusal, SelectionView, StartOptions};
 use crate::core::session::ScanSession;
 use crate::core::targets::{self, ScanTarget};
 
@@ -88,6 +89,18 @@ async fn run_scan(
         }
         // The walk is over: the next scan may start, and it cancels what follows (D17).
         drop(guard);
+        // Check the "안전" rows and start their accounting queue (3B, D5).
+        selection::start(
+            &session,
+            generation,
+            StartOptions {
+                opener: Arc::new(Win32Opener),
+                sync: sync.clone(),
+                max_depth: cfg.max_depth,
+                auto_check: true,
+                paused: false,
+            },
+        );
         if !needs_accounting {
             if let Some(r) = session.result_of(generation) {
                 scan::append_scan_log(&r.summary);
@@ -128,6 +141,39 @@ async fn run_scan(
 #[tauri::command]
 pub fn cancel_scan(session: State<'_, Arc<ScanSession>>) {
     session.cancel();
+}
+
+/// A checkbox press on a row; refused for another scan's generation (D4).
+#[tauri::command]
+pub fn toggle_select(
+    id: u32,
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<SelectionView, Refusal> {
+    selection::toggle_select(session.inner(), generation, id)
+}
+
+#[tauri::command]
+pub fn toggle_group(
+    group_id: u32,
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<SelectionView, Refusal> {
+    selection::toggle_group(session.inner(), generation, group_id)
+}
+
+/// [미리 고른 것 해제] (3B).
+#[tauri::command]
+pub fn clear_auto_selection(
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<SelectionView, Refusal> {
+    selection::clear_auto(session.inner(), generation)
+}
+
+#[tauri::command]
+pub fn get_selection(session: State<'_, Arc<ScanSession>>) -> Option<SelectionView> {
+    selection::view(session.inner())
 }
 
 #[tauri::command]

@@ -46,6 +46,8 @@ function App() {
       setProgress(e);
       return;
     }
+    // The selection view (T11) is drawn from T12 on; it never changes the scan result.
+    if (e.kind === "selection") return;
     if (pending.current) {
       pending.current.push(e);
       return;

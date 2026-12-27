@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use super::accounting::AccountingUpdate;
 use super::scan::progress::ScanProgress;
+use super::selection::SelectionView;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanEvent {
@@ -19,7 +20,12 @@ pub struct ScanEvent {
 pub enum EventBody {
     Progress(ScanProgress),
     Accounting(AccountingUpdate),
-    AccountingDone { completed: bool, accounting_ms: u64 },
+    AccountingDone {
+        completed: bool,
+        accounting_ms: u64,
+    },
+    /// The whole selection after every change: rows, queue positions, groups, total (T11).
+    Selection(SelectionView),
 }
 
 /// Where events go: the Tauri channel of the scan that started them. Kept by the session so

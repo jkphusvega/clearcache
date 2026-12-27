@@ -703,7 +703,7 @@ fn review_4_sync_root_named_with_trailing_dot_is_marked() {
 
 // ===== M3 T4: rule matching, stops and protection facts in the walk =====
 
-mod t4 {
+pub(crate) mod t4 {
     use super::*;
     use crate::core::protect::{ProtectContext, Protection, Reason, Stop};
     use crate::core::rules::pattern::RuleMatcher;
@@ -713,7 +713,7 @@ mod t4 {
     use walk::{walk, TreeNode};
 
     /// A user folder inside the fixture, and the environment that points at it.
-    pub(super) fn env_for(home: &Path) -> impl Fn(&str) -> Option<PathBuf> + Clone {
+    pub(crate) fn env_for(home: &Path) -> impl Fn(&str) -> Option<PathBuf> + Clone {
         let home = home.to_path_buf();
         move |k: &str| {
             let v = match k {
@@ -1109,7 +1109,7 @@ mod t4 {
 
 // ===== M3 T5: clean-up after the walk (groups, rest rows, Temp, columns) =====
 
-mod t5 {
+pub(crate) mod t5 {
     use super::t4::env_for;
     use super::*;
     use crate::core::protect::{ProtectContext, Protection, Reason};
@@ -1121,7 +1121,7 @@ mod t5 {
     use tree::{Blocked, BlockedGroup, NoTarget, NodeKind};
 
     /// A scan with the built-in rules, the user folder at `home` inside the fixture.
-    fn rules_cfg(root: &Path, home: &Path, threshold: u64) -> ScanConfig {
+    pub(crate) fn rules_cfg(root: &Path, home: &Path, threshold: u64) -> ScanConfig {
         let env = env_for(home);
         let rules = BuiltinRules::embedded().rules().unwrap().rules;
         let mut c = cfg(root);

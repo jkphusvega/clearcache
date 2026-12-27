@@ -394,6 +394,28 @@ impl ScanResult {
         tree::targets(&self.nodes, &self.temp_members, id)
     }
 
+    /// `targets` with each path's size at scan time, for an accounting scope (D16, D23).
+    pub fn roots(&self, id: u32) -> Result<Vec<accounting::Root>, tree::NoTarget> {
+        let paths = self.targets(id)?;
+        let bytes: Vec<u64> = match self.nodes[id as usize].kind {
+            tree::NodeKind::Virtual => self
+                .temp_members
+                .iter()
+                .find(|t| t.node_id == id)
+                .map(|t| t.bytes.clone())
+                .unwrap_or_default(),
+            _ => vec![self.nodes[id as usize].tree_bytes],
+        };
+        Ok(paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| accounting::Root {
+                path,
+                scan_bytes: bytes.get(i).copied().unwrap_or(0),
+            })
+            .collect())
+    }
+
     pub fn apply(&mut self, u: &AccountingUpdate) {
         if let Some(n) = self.nodes.get_mut(u.node_id as usize) {
             if let Some(f) = u.failure {
@@ -638,4 +660,4 @@ pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

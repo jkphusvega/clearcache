@@ -15,6 +15,10 @@ pub fn run() {
             commands::start_scan,
             commands::cancel_scan,
             commands::get_scan_result,
+            commands::toggle_select,
+            commands::toggle_group,
+            commands::clear_auto_selection,
+            commands::get_selection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

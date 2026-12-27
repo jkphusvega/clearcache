@@ -15,18 +15,30 @@ use super::accounting::AccountingUpdate;
 use super::events::{EventBody, EventSink, ScanEvent};
 use super::scan::progress::Progress;
 use super::scan::ScanResult;
+use super::selection::Selection;
 
-/// A job's cancel flag. Cheap to clone; every clone sees the same flag.
-#[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+/// A job's cancel flag. Cheap to clone; every clone sees the same flag. It is a `Progress`
+/// so accounting can run under it directly.
+#[derive(Clone)]
+pub struct CancelToken(Arc<Progress>);
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        CancelToken(Progress::new())
+    }
+}
 
 impl CancelToken {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.is_cancelled()
+    }
+
+    pub fn progress(&self) -> &Progress {
+        &self.0
     }
 }
 
@@ -54,6 +66,9 @@ pub struct ScanSession {
     generation: AtomicU64,
     current: Mutex<Option<Current>>,
     result: Mutex<Option<ScanResult>>,
+    /// The current scan's selection and job queue (M3b, `selection.rs`). Lock order: this,
+    /// then `current` or `result`; never the other way round.
+    pub(crate) selection: Mutex<Option<Selection>>,
 }
 
 /// Held while the walk runs; the next scan may start once it drops. Background work after the
@@ -95,6 +110,8 @@ impl ScanSession {
             });
         }
         *self.result.lock().unwrap() = None;
+        // D4: a new scan starts with nothing selected, queued or marked "자동".
+        *self.selection.lock().unwrap() = None;
         Ok(WalkGuard {
             session: self.clone(),
             generation,
@@ -179,22 +196,54 @@ impl ScanSession {
 
     /// Applies an accounting update of `generation`; one from an older scan is dropped.
     pub fn apply(&self, generation: u64, u: &AccountingUpdate) -> bool {
-        match self.result.lock().unwrap().as_mut() {
+        let applied = match self.result.lock().unwrap().as_mut() {
             Some(r) if r.summary.generation == generation => {
                 r.apply(u);
                 true
             }
             _ => false,
+        };
+        // A row waiting for M2's result is selected (or fails) now; the result lock is
+        // released first (lock order).
+        if applied {
+            super::selection::on_m2_update(self, generation, u);
         }
+        applied
     }
 
     pub fn finish_accounting(&self, generation: u64, completed: bool, ms: u64) -> bool {
-        match self.result.lock().unwrap().as_mut() {
+        let applied = match self.result.lock().unwrap().as_mut() {
             Some(r) if r.summary.generation == generation => {
                 r.finish_accounting(completed, ms);
                 true
             }
             _ => false,
+        };
+        if applied && !completed {
+            super::selection::on_m2_cancelled(self, generation);
         }
+        applied
+    }
+
+    /// Reads one node of the current result under the lock, without cloning the result.
+    pub fn with_node<T>(
+        &self,
+        generation: u64,
+        id: u32,
+        f: impl FnOnce(&super::scan::FlatNode) -> T,
+    ) -> Option<T> {
+        let r = self.result.lock().unwrap();
+        r.as_ref()
+            .filter(|r| r.summary.generation == generation)
+            .and_then(|r| r.nodes.get(id as usize))
+            .map(f)
+    }
+
+    /// Runs `f` on the current result if it is `generation`'s.
+    pub fn with_result<T>(&self, generation: u64, f: impl FnOnce(&ScanResult) -> T) -> Option<T> {
+        let r = self.result.lock().unwrap();
+        r.as_ref()
+            .filter(|r| r.summary.generation == generation)
+            .map(f)
     }
 }

@@ -134,6 +134,9 @@ pub struct CategoryTotal {
 pub struct TempMembers {
     pub node_id: u32,
     pub paths: Vec<PathBuf>,
+    /// Each member's bytes at scan time, aligned with `paths` (D23: a member gone by the time
+    /// accounting runs leaves these bytes as unverified).
+    pub bytes: Vec<u64>,
 }
 
 /// What the walk knew about each flattened node, aligned with the node list by id.
@@ -348,7 +351,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         node: FlatNode,
         parent: usize,
         first: bool,
-        members: Vec<PathBuf>,
+        members: Vec<(PathBuf, u64)>,
     }
     let mut extras: Vec<Extra> = Vec::new();
     for i in (0..n).filter(|i| retained[*i]) {
@@ -389,7 +392,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                     node: row,
                     parent: i,
                     first: true,
-                    members: old.iter().map(|m| m.path.clone()).collect(),
+                    members: old.iter().map(|m| (m.path.clone(), m.bytes)).collect(),
                 });
             }
             let remainder = nodes[i].tree_bytes.saturating_sub(old_bytes);
@@ -553,7 +556,8 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         .filter(|(_, x)| x.node.kind == NodeKind::Virtual)
         .map(|(e, x)| TempMembers {
             node_id: extra_new[e],
-            paths: x.members,
+            paths: x.members.iter().map(|(p, _)| p.clone()).collect(),
+            bytes: x.members.iter().map(|(_, b)| *b).collect(),
         })
         .collect();
     Tidied {

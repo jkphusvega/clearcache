@@ -7,6 +7,7 @@ pub mod paths;
 pub mod protect;
 pub mod rules;
 pub mod scan;
+pub mod selection;
 pub mod session;
 pub mod targets;
 
