@@ -303,6 +303,11 @@ pub fn walk_phase(
     };
     let out = pool().install(|| walk::walk(&cfg.root, &cfg.root_display, &wcfg, progress))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    // Roots found by their markers join the detection, so flattening, accounting and selection
+    // treat them like registered ones. Callers take the detection from the summary from here on.
+    let mut merged = sync.clone();
+    merged.add_marker_roots(&out.marker_roots);
+    let sync = &merged;
 
     // `flatten` recurses as deep as the walk did (`MAX_DEPTH`), so it runs on the walk pool's
     // large stacks too, not on the caller's thread (2 MB for a Tauri blocking task).
@@ -464,7 +469,8 @@ pub fn scan_blocking(
     let (mut result, plan) = walk_phase(cfg, sync, progress)?;
     let started = Instant::now();
     let mut updates = Vec::new();
-    let completed = accounting_phase(&plan, opener, sync, progress, &mut |u| updates.push(u));
+    let sync = result.summary.sync_root_detection.clone();
+    let completed = accounting_phase(&plan, opener, &sync, progress, &mut |u| updates.push(u));
     for u in &updates {
         result.apply(u);
     }

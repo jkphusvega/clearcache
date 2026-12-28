@@ -81,6 +81,8 @@ async fn run_scan(
         let Some((result, plan)) = walked else {
             return Err("cancelled".to_string());
         };
+        // With the roots the walk found by their markers (M4 T0).
+        let sync = result.summary.sync_root_detection.clone();
         let mut summary = result.summary.clone();
         summary.generation = generation;
         let needs_accounting = summary.accounting_status == PhaseStatus::Running;

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::core::paths;
 use crate::core::scan::attrs::{self, EntryKind};
 use crate::core::scan::policy::{QUARANTINE_DIR, ROOT_SYSTEM_FILES};
-use crate::core::scan::syncroots::SyncRootDetection;
+use crate::core::scan::syncroots::{self, SyncRootDetection};
 
 /// Protected at the root of any drive, with everything below (SPEC 안전 규칙).
 pub const SYSTEM_DIRS: &[&str] = &[
@@ -895,6 +895,17 @@ pub fn check_item(
             return refuse(Protection::Self_(Reason::Reparse));
         }
     }
+    // A sync tool's marker above the item makes it part of a sync root that no settings file
+    // names (M4 T0). One that cannot be checked refuses.
+    match syncroots::marked_ancestor(path) {
+        Ok(None) => {}
+        Ok(Some(_)) => return refuse(Protection::Self_(Reason::SyncRoot)),
+        Err((anc, e)) => {
+            return Err(Refusal::ProtectionUnresolved {
+                what: format!("동기화 표식 확인 실패: {} ({e})", anc.display()),
+            })
+        }
+    }
     let meta = fs::symlink_metadata(paths::verbatim(path)).map_err(|_| Refusal::Missing)?;
     match attrs::classify(meta.file_attributes(), meta.file_type().is_symlink()) {
         EntryKind::Link => return refuse(Protection::Self_(Reason::Reparse)),
@@ -974,6 +985,13 @@ fn check_subtree(
             .map(|(_, text, _, _)| text.clone())
             .collect();
         let no_rules_below = no_rules || stops.install_root(&files);
+        // A marker in this folder makes it a sync root (M4 T0); at the top it is the item itself.
+        if listed
+            .iter()
+            .any(|(_, text, _, _)| syncroots::is_marker(text))
+        {
+            return found(Reason::SyncRoot);
+        }
         for (name, text, kind, attributes) in &listed {
             match kind {
                 EntryKind::Link => {} // removed as a link, never followed (S1)
@@ -1576,6 +1594,34 @@ mod tests {
             Err(Refusal::Protected { protection }) => Some(protection),
             other => panic!("expected a protection refusal, got {other:?}"),
         }
+    }
+
+    /// M4 T0: a sync tool's marker above the item, in the item, or anywhere inside it refuses,
+    /// though no settings file names the root.
+    #[test]
+    fn t0_check_item_refuses_marked_sync_root() {
+        let fx = testzone::fixture();
+        let synced = fx.path().join("Synology");
+        std::fs::create_dir_all(synced.join(".SynologyWorkingDirectory")).unwrap();
+        let below = synced.join("proj").join("cache");
+        write_file(&below.join("a.bin"), 10);
+        assert_eq!(
+            refused(check(&ctx(), &below, &dir_snap())),
+            Some(Protection::Self_(Reason::SyncRoot))
+        );
+        assert_eq!(
+            refused(check(&ctx(), &synced, &dir_snap())),
+            Some(Protection::Contains(Reason::SyncRoot))
+        );
+        let outer = fx.path().join("outer");
+        write_file(&outer.join(r"in\Dropbox\.dropbox"), 1);
+        assert_eq!(
+            refused(check(&ctx(), &outer, &dir_snap())),
+            Some(Protection::Contains(Reason::SyncRoot))
+        );
+        let plain = fx.path().join("plain");
+        write_file(&plain.join("a.bin"), 10);
+        assert_eq!(check(&ctx(), &plain, &dir_snap()), Ok(()));
     }
 
     #[test]

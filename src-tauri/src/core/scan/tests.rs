@@ -367,6 +367,47 @@ fn scan_sync_root_nodes_marked_and_excluded_from_accounting() {
     assert!(plan.scopes.is_empty());
 }
 
+/// M4 T0: a folder holding a marker (`.stfolder`) is a sync root found by the walk: it and
+/// everything below are marked, the summary lists it under "markers", and accounting does not
+/// open files there.
+#[test]
+fn scan_marker_root_marked_and_excluded_from_accounting() {
+    let fx = fixture();
+    let root = fx.path();
+    let st = root.join("Sync");
+    fs::create_dir_all(st.join(".stfolder")).unwrap();
+    write_file(&st.join("uvcache").join("a.whl"), 3000);
+    write_file(&root.join("plain").join("b.whl"), 3000);
+    let mut c = cfg(root);
+    c.accounting_roots = vec![st.join("uvcache"), root.join("plain")];
+    let (r, plan) = walk_only(&c);
+    assert!(node(&r, "Sync").in_sync_root);
+    assert!(node(&r, "uvcache").in_sync_root);
+    assert!(!node(&r, "plain").in_sync_root);
+    assert!(!r.nodes[0].in_sync_root);
+    assert_eq!(node(&r, "uvcache").accounting, AccountingState::Unverified);
+    assert_eq!(node(&r, "plain").accounting, AccountingState::Pending);
+    assert_eq!(plan.scopes.len(), 1);
+    let det = &r.summary.sync_root_detection;
+    let markers = det.sources.iter().find(|s| s.source == "markers").unwrap();
+    assert_eq!((markers.found, markers.succeeded), (1, true));
+    assert!(det.contains(&st.join("uvcache")));
+}
+
+/// M4 T0: a scan that starts inside a marked folder sees no marker in its own listings; the
+/// folder above is checked instead.
+#[test]
+fn scan_root_inside_marker_root_is_marked() {
+    let fx = fixture();
+    let db = fx.path().join("Dropbox");
+    write_file(&db.join(".dropbox"), 10);
+    write_file(&db.join("inner").join("x.bin"), 2000);
+    let (r, _) = walk_only(&cfg(&db.join("inner")));
+    assert!(r.nodes[0].in_sync_root);
+    let det = &r.summary.sync_root_detection;
+    assert!(det.contains(&db));
+}
+
 /// Fails the test if the opener is ever called.
 struct NeverOpen(Mutex<u32>);
 impl crate::core::accounting::FileOpener for NeverOpen {
@@ -1434,6 +1475,32 @@ pub(crate) mod t5 {
         assert_bytes_add_up(&r);
     }
 
+    /// M4 T0: a sync tool's marker makes its folder a sync root, so a safe rule folder inside
+    /// is blocked as one, while the same layout without the marker is selectable.
+    #[test]
+    fn t0_marker_blocks_rule_folder_inside() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        for proj in ["synced", "plain"] {
+            write_file(&root.join(proj).join("package.json"), 10);
+            write_file(&root.join(proj).join("node_modules").join("i.js"), 300);
+        }
+        fs::create_dir_all(root.join("synced").join(".stfolder")).unwrap();
+        let r = run(&rules_cfg(root, &home, GIB));
+        let synced = at(&r, &root.join("synced").join("node_modules"));
+        assert!(synced.in_sync_root);
+        assert_eq!(
+            synced.blocked,
+            Some(Blocked::Protected {
+                protection: Protection::Self_(Reason::SyncRoot)
+            })
+        );
+        let plain = at(&r, &root.join("plain").join("node_modules"));
+        assert!(!plain.in_sync_root);
+        assert_eq!(plain.blocked, None);
+    }
+
     /// D24: a `node_modules` blocked by a credential file inside stays in 바로 정리 and its bytes
     /// count as blocked there; on a view-only volume the whole column is blocked.
     #[test]
@@ -2341,17 +2408,17 @@ mod audit_c {
             Err(NoTarget::Blocked(Blocked::RepoHistory))
         );
         // Everything inside `.git` too: the history is in `objects` (audit M-3).
-        for p in [
-            repo.join(r".git\objects"),
-            repo.join(r".git\objects\pack"),
-        ] {
+        for p in [repo.join(r".git\objects"), repo.join(r".git\objects\pack")] {
             let n = r
                 .nodes
                 .iter()
                 .find(|n| Path::new(&n.path) == p)
                 .unwrap_or_else(|| panic!("no row {p:?}"));
             assert_eq!(n.blocked, Some(Blocked::RepoHistory), "{p:?}");
-            assert_eq!(r.targets(n.id), Err(NoTarget::Blocked(Blocked::RepoHistory)));
+            assert_eq!(
+                r.targets(n.id),
+                Err(NoTarget::Blocked(Blocked::RepoHistory))
+            );
         }
         // The repository as a whole, and its working files, can still be picked.
         assert_eq!(r.targets(row(repo.clone()).id), Ok(vec![repo.clone()]));

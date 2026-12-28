@@ -243,7 +243,7 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 
 추정은 (사람 / CC). 작업마다 커밋하고, 디스크를 바꾸는 코드는 T1의 실험 결과를 먼저 기록한 뒤 쓴다.
 
-- [ ] **T0 (P1, ~1일 / ~40분)** — 등록하지 않는 동기화 도구 조사(2차 감사 B2): 네이버 MYBOX, Google Drive(미러), Dropbox, Synology Drive, Syncthing, MEGA. 이 PC에서 설치·등록 여부와 설정 파일 위치를 확인하고, 제품마다 감지 방법(표식 파일, 설정 파일의 폴더 목록, 레지스트리)을 정리해 `SyncRootSource`로 붙인다. 표식 파일은 순회가 보고 `SyncRoot`로 올린다. 테스트: 표식·설정 파일 픽스처, 실패는 그 소스의 실패.
+- [x] **T0 (P1, ~1일 / ~40분)** — 등록하지 않는 동기화 도구 조사(2차 감사 B2): 네이버 MYBOX, Google Drive(미러), Dropbox, Synology Drive, Syncthing, MEGA. 이 PC에서 설치·등록 여부와 설정 파일 위치를 확인하고, 제품마다 감지 방법(표식 파일, 설정 파일의 폴더 목록, 레지스트리)을 정리해 `SyncRootSource`로 붙인다. 표식 파일은 순회가 보고 `SyncRoot`로 올린다. 테스트: 표식·설정 파일 픽스처, 실패는 그 소스의 실패.
 - [ ] **T1 (P1, ~1일 / ~40분)** — `fsops.rs`와 실험: 핸들 열기, `FILE_ID_INFO`, 상위 사슬, 핸들 rename(`RootDirectory`), 핸들 지우기, SDDL ACL, `GetDiskFreeSpaceExW`. 실험 기록(이 문서 "T1 실험 기록"): 공유 모드별 디렉터리 rename, 상위 핸들 공유 모드, 다른 볼륨 rename, POSIX 지우기. 디버그 TestZone 제한을 여기서 건다.
 - [ ] **T2 (P1, ~1일 / ~30분)** — `store.rs`: `rusqlite`, 스키마·버전, 세 테이블, 먼저 기록, 맞추기, 깨진 DB 처리, 매니페스트 되살리기. `guard.rs`의 격리함 부분: 루트·SID 폴더·ACL 확인(S4), 디버그 TestZone 제한. 루트 설정 값을 `policy.rs`·`protect.rs`에 연결.
 - [ ] **T3 (P1, ~1일 / ~40분)** — 스캔 쪽 준비: 정리 뒤 선택할 수 있는 행과 Temp 구성원의 파일 ID 기록(D5, 못 열면 "확인 불가"로 막음, 비용 측정), `repo_inside`(Q3, `git_below`에서; 순회의 기존 `contains_repo`와 다른 값)와 선택의 처리, `get_selection` 세대, `ScanResult::snapshot(id)`(`targets` 옆, 격리 직전 `check_item`의 `ItemSnapshot`을 선택과 같은 정보로 만듦, 범위 점검 2), `Blocked::Quarantined`, 격리 작업 중 새 스캔·체크·묶음 누름·[미리 고른 것 해제] 거부(D6).
@@ -254,6 +254,27 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 - [ ] **T8 (P1, ~1.5일 / ~50분)** — 화면(7절): 선택 바, 격리 확인·진행·결과, 격리함 화면, 완전 삭제·복원 충돌 모달, 다른 위치, 7일 알림, 관리자 안내 줄, 경고 모달 문구. 화면 테스트.
 - [ ] **T9 (P1, ~0.5일 / ~30분)** — 검증: 디버그 빌드로 TestZone 폴더 격리 → 복원 → 다시 격리 → 완전 삭제(소유자 화면 확인), 열린 파일 "사용 중", TestZone 밖 거부. 큰 `node_modules` 20개 격리 시간. 릴리스 빌드로 소유자 PC의 실제 캐시 하나를 격리·복원(소유자가 고름). 기록은 "T9 검증 기록".
 - [ ] **T10 (P2, ~0.5일 / ~20분)** — SPEC v1.13(격리함 위치의 디버그 루트, 테이블, 복원 커맨드의 id, 선택 바의 격리함 용량, 상단 줄 고침, Q3), 설계 문서, `m3-rules.md` "남은 할 일" 정리. 그다음 감사 세션.
+
+## T0 조사 기록 (2026-12-29)
+
+**이 PC.** 여섯 도구 모두 설치되어 있지 않다. 앱 데이터 폴더(`%LOCALAPPDATA%`·`%APPDATA%` 아래 Dropbox, Google\DriveFS, SynologyDrive, Syncthing, Mega Limited, NAVER\MYBOX), 실행 중인 프로세스, 설치 목록(Uninstall 키)을 봤다. NAVER 폴더에는 MYBOX가 아닌 다른 네이버 앱만 있다. SyncRootManager 키는 있지만 등록된 제공자가 없다. 그래서 아래 감지 방법은 공개 문서와 각 도구의 알려진 동작에 근거하고, 실제 설치본으로는 확인하지 않았다.
+
+| 도구 | 설정 파일(소스) | 표식(순회·`check_item`) | 근거와 남은 것 |
+|---|---|---|---|
+| Dropbox | `%APPDATA%\Dropbox\info.json`, `%LOCALAPPDATA%\Dropbox\info.json`: 계정마다 `path` | `.dropbox`(파일), `.dropbox.cache` | Dropbox 도움말 "locate dropbox folder"가 두 위치와 `path` 필드를 적어 둠. |
+| Syncthing | `%LOCALAPPDATA%\Syncthing\config.xml`: `<folder path>`(`<defaults>` 안은 제외, `~`는 사용자 폴더) | `.stfolder` | Syncthing 설정 문서(기본 위치, `markerName` 기본값). `--home`으로 옮긴 설정은 못 읽고 표식이 맡는다. |
+| Synology Drive Client | 없음(폴더 목록이 SQLite) | `.SynologyWorkingDirectory` | 공식 문서에서 확인 못 함. 알려진 동작에 근거. |
+| MEGA 데스크톱 앱 | 없음(`MEGAsync.cfg`는 값이 base64) | `.debris` | 공식 문서에서 확인 못 함. 알려진 동작에 근거. |
+| Google Drive(미러) | 없음(미러 위치는 앱 설정 안, 레지스트리에 없음) | `.tmp.drivedownload`, `.tmp.driveupload` | Google 관리자 문서에 미러 위치 키가 없음. 표식은 알려진 동작에 근거. 스트리밍 모드는 다른 드라이브라 Q1에서 막힌다. |
+| 네이버 MYBOX | 확인 못 함 | 확인 못 함 | 공식 도움말 없음. 탐색기 3.0의 스마트 동기화가 Cloud Files API를 쓰면 SyncRootManager로 잡히고, 클라우드 전용 파일은 기존 `CloudFile` 보호가 막는다. 폴더 동기화(2.0)의 표식은 모른다. |
+
+**만든 것.**
+- `syncroots.rs`: `Dropbox`·`Syncthing` 소스(파일이 없으면 0개, 읽기·해석 실패는 그 소스의 실패), `MARKERS`, `has_marker`, `marked_ancestor`, `SyncRootDetection::add_marker_roots`("markers" 줄로 기록, `all_failed`는 풀지 않음).
+- 순회: 목록을 다 읽은 뒤 표식이 있으면 그 폴더와 아래 전체에 `Self_(SyncRoot)`. 스캔 시작 폴더 위도 본다(확인 실패는 표식 있음으로 침). 찾은 루트는 `walk_phase`가 감지 결과에 더해, 계산(파일을 열지 않음)·선택·요약이 같은 값을 쓴다.
+- `check_item`: 항목 위 폴더의 표식은 `Self_(SyncRoot)`, 항목 안의 표식은 `Contains(SyncRoot)`로 거부. 위 폴더를 확인하지 못하면 `ProtectionUnresolved`로 거부.
+- 테스트: 설정 파일 해석(계정 여럿, path 없음, 깨진 JSON, `<defaults>`, 엔터티), 소스(없음·있음·깨짐·환경 변수 없음), 표식 찾기(대소문자, 위 폴더), 감지 합치기, 순회 표시와 계산 제외, 스캔 시작 폴더 위 표식, 규칙 폴더 막힘, `check_item` 거부.
+
+**남은 위험.** 표식도 설정 파일도 없는 도구(MYBOX 폴더 동기화, 이름을 바꾼 Syncthing 표식)의 폴더는 여전히 "모름"으로 고를 수 있다. 격리는 되돌릴 수 있고, 완전 삭제 전에 확인 모달이 있다.
 
 ## Eng 리뷰 (2026-12-28)
 

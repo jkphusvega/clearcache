@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use super::attrs::{self, EntryKind};
 use super::policy::{DirDecision, DirPolicy, PolicyContext, TAG_SYSTEM};
 use super::progress::Progress;
+use super::syncroots;
 use super::GIB;
 use crate::core::paths;
 use crate::core::protect::{
@@ -110,6 +111,9 @@ pub struct WalkOutput {
     pub skipped: Vec<Skipped>,
     pub skipped_count: u64,
     pub cloud_only_files: u64,
+    /// Folders holding a sync tool's marker (`syncroots::MARKERS`), or the marked folder above
+    /// the scan root (M4 T0).
+    pub marker_roots: Vec<PathBuf>,
 }
 
 pub const SKIPPED_KEEP: usize = 1000;
@@ -120,6 +124,7 @@ struct Shared<'a> {
     skipped: Mutex<Vec<Skipped>>,
     skipped_count: AtomicU64,
     cloud_only: AtomicU64,
+    marker_roots: Mutex<Vec<PathBuf>>,
 }
 
 impl Shared<'_> {
@@ -150,6 +155,8 @@ struct Above {
     /// The folder's own entry carries a cloud attribute outside every detected sync root: it
     /// is itself a cloud item, as `check_item` sees it (T5 audit 5).
     self_cloud: bool,
+    /// This folder is a marked sync root or lies below one (`syncroots::MARKERS`, M4 T0).
+    marked_sync: bool,
 }
 
 /// Returns `None` if cancelled.
@@ -165,6 +172,21 @@ pub fn walk(
         skipped: Mutex::new(Vec::new()),
         skipped_count: AtomicU64::new(0),
         cloud_only: AtomicU64::new(0),
+        marker_roots: Mutex::new(Vec::new()),
+    };
+    // A scan that starts inside a marked root never lists the marker, so look above it. A
+    // folder above that cannot be checked counts as marked (fail closed).
+    let marked_sync = match syncroots::marked_ancestor(root) {
+        Ok(None) => false,
+        Ok(Some(anc)) => {
+            shared.marker_roots.lock().unwrap().push(anc);
+            true
+        }
+        Err((anc, e)) => {
+            shared.skip(&anc, format!("동기화 표식 확인 실패: {e}"));
+            shared.marker_roots.lock().unwrap().push(root.to_path_buf());
+            true
+        }
     };
     let decision = DirDecision {
         policy: DirPolicy::Descend,
@@ -178,7 +200,10 @@ pub fn walk(
         0,
         &decision,
         None,
-        Above::default(),
+        Above {
+            marked_sync,
+            ..Above::default()
+        },
     );
     if progress.is_cancelled() {
         return None;
@@ -188,6 +213,7 @@ pub fn walk(
         skipped: shared.skipped.into_inner().unwrap(),
         skipped_count: shared.skipped_count.into_inner(),
         cloud_only_files: shared.cloud_only.into_inner(),
+        marker_roots: shared.marker_roots.into_inner().unwrap(),
     })
 }
 
@@ -214,6 +240,9 @@ fn own_protections(sh: &Shared, path: &Path, above: Above) -> Protections {
         .unwrap_or_default();
     if above.self_cloud {
         p.add(Protection::Self_(Reason::CloudFile));
+    }
+    if above.marked_sync {
+        p.add(Protection::Self_(Reason::SyncRoot));
     }
     p
 }
@@ -272,12 +301,24 @@ fn walk_dir(
     }
     sh.progress.set_current(&path);
 
-    let read = match fs::read_dir(paths::verbatim(&path)) {
-        Ok(r) => r,
+    let read: Vec<_> = match fs::read_dir(paths::verbatim(&path)) {
+        Ok(r) => r.collect(),
         Err(e) => {
             sh.skip(&path, e.to_string());
             return unreadable(sh, path, name, decision, tag, above);
         }
+    };
+    // Looked for before anything else in the listing, so every entry and folder below knows
+    // it is inside a sync root.
+    let marker_here = read
+        .iter()
+        .any(|e| matches!(e, Ok(e) if syncroots::is_marker(&e.file_name().to_string_lossy())));
+    if marker_here && !above.marked_sync {
+        sh.marker_roots.lock().unwrap().push(path.clone());
+    }
+    let above = Above {
+        marked_sync: above.marked_sync || marker_here,
+        ..above
     };
 
     let measure_only = match &decision.policy {
@@ -470,6 +511,7 @@ fn walk_dir(
                 collect_members: rule
                     .is_some_and(|r| r.target_mode == TargetMode::ContentsOlderThan),
                 self_cloud: false,
+                marked_sync: above.marked_sync,
             },
         )
     };
