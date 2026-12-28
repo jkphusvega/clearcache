@@ -293,6 +293,7 @@ describe("selection (T12)", () => {
     { id: 0, rule_id: "cargo-target", name: "target", count: 2, tree_bytes: 90, members: [3, 4], category: "clean_now" },
   ];
   const sel = indexSelection({
+    seq: 1,
     rows: [
       { id: 1, state: { kind: "selected" }, auto: true },
       { id: 3, state: { kind: "queued", position: 1 }, auto: false },
@@ -397,6 +398,16 @@ describe("WarningModal (3A, 6A)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("focus that leaves the dialog comes back to it (backdrop click, then Tab)", async () => {
+    const user = userEvent.setup();
+    render(<Harness kind="normal" onConfirm={vi.fn()} />);
+    const opener = screen.getByRole("button", { name: "열기" });
+    await user.click(opener);
+    // The page behind the dialog still has the opener; focus landing there is pulled back.
+    opener.focus();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "취소" }));
   });
 
   it("normal: 선택 with 다시 묻지 않기 reports it", async () => {

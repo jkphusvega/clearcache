@@ -7,6 +7,7 @@ import {
   PARENT_SELECTED,
   refusalText,
   selectionBusy,
+  takeView,
   selectionBarText,
   warningFor,
 } from "./selection";
@@ -23,6 +24,7 @@ const total = (over: Partial<TotalView> = {}): TotalView => ({
   ...over,
 });
 const view = (rows: SelectionView["rows"], over: Partial<SelectionView> = {}): SelectionView => ({
+  seq: 1,
   rows,
   groups: [],
   total: total(),
@@ -126,7 +128,9 @@ describe("selectionBarText (1D, 2A, 2B)", () => {
     expect(selectionBarText(total({ selected: 1, exclusive_bytes: GiB, calculating: 3 }), false).main).toBe(
       "선택 1개 · 비우면 1.0 GB 확보 (확정) · 계산 중 3개 (합계에 아직 없음)",
     );
-    expect(selectionBarText(total({ selected: 2, status: "recounting" }), false).main).toBe("선택 2개 · 합계 계산 중");
+    expect(selectionBarText(total({ selected: 2, exclusive_bytes: 5 * GiB, status: "recounting" }), false).main).toBe(
+      "선택 2개 · 비우면 5.0 GB 이상 확보 (합계 계산 중)",
+    );
     expect(selectionBarText(total({ selected: 2 }), true).main).toBe("보기 전용 드라이브는 선택할 수 없습니다");
   });
 });
@@ -155,8 +159,27 @@ describe("indexSelection", () => {
     expect(selectionBusy(indexSelection(view([], { total: total({ status: "cancelled" }) })))).toBe(false);
   });
 
+  it("without an exact total the bar shows the lower bound and why (audit M-5, M-6)", () => {
+    const t = (status: TotalView["status"]) => selectionBarText(total({ selected: 2, exclusive_bytes: 5 * GiB, status }), false).main;
+    expect(t("cancelled")).toBe("선택 2개 · 비우면 5.0 GB 이상 확보 · 합계 계산 취소됨 (선택을 바꾸면 다시 계산합니다)");
+    expect(t("failed")).toBe(
+      "선택 2개 · 비우면 5.0 GB 이상 확보 · 합계 계산 실패: 고른 폴더 중 사라졌거나 읽을 수 없는 것이 있습니다 (선택을 바꾸면 다시 계산합니다)",
+    );
+  });
+
+  it("an arriving view wins only if it is newer: newer scan or higher seq (audit M-2)", () => {
+    const at = (generation: number, seq: number) => ({ generation, view: view([], { seq }) });
+    expect(takeView(null, at(1, 3))).toEqual(at(1, 3));
+    expect(takeView(at(1, 5), at(1, 4))).toEqual(at(1, 5));
+    expect(takeView(at(1, 5), at(1, 5))).toEqual(at(1, 5));
+    expect(takeView(at(1, 5), at(1, 6))).toEqual(at(1, 6));
+    expect(takeView(at(1, 9), at(2, 1))).toEqual(at(2, 1));
+    expect(takeView(at(2, 1), at(1, 9))).toEqual(at(2, 1));
+  });
+
   it("refusals in words", () => {
     expect(refusalText({ kind: "parent_selected" })).toBe(PARENT_SELECTED);
     expect(refusalText({ kind: "stale_generation" })).toContain("스캔 결과가 바뀌었습니다");
+    expect(refusalText({ kind: "changed" })).toBe("그사이 선택 상태가 바뀌었습니다. 화면을 확인하고 다시 누르세요.");
   });
 });

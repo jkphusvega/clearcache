@@ -4,7 +4,7 @@
 // only ids to Rust; it never holds a path it could send back.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, makeChannel } from "./lib/backend";
-import type { Category, FlatNode, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget, SelectionView } from "./types";
+import type { Category, FlatNode, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
 import { TargetPicker } from "./components/TargetPicker";
 import { ProgressBar } from "./components/ProgressBar";
@@ -14,7 +14,7 @@ import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
 import { endRowIds } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
-import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, warningFor } from "./lib/selection";
+import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
 import { SelectionBar } from "./components/SelectionBar";
 import { WarningModal } from "./components/WarningModal";
 
@@ -32,7 +32,7 @@ function App() {
   const [sort, setSort] = useState<SortKey>("size");
   const [filter, setFilter] = useState<Category | null>(null);
   // The latest selection view Rust sent, with the scan it belongs to (D4).
-  const [selection, setSelection] = useState<{ generation: number; view: SelectionView } | null>(null);
+  const [selection, setSelection] = useState<ShownSelection | null>(null);
   const [modal, setModal] = useState<{ node: FlatNode; kind: "normal" | "strong" } | null>(null);
   // "이번 스캔 동안 다시 묻지 않기" (3A): the normal dialog only, until the next scan.
   const [skipNormal, setSkipNormal] = useState(false);
@@ -56,11 +56,12 @@ function App() {
       setProgress(e);
       return;
     }
-    // Selection views come in order on this channel; the newest one of the newest scan wins.
     // Only events are taken, never command replies, so a late reply cannot undo a newer view.
     if (e.kind === "selection") {
       const { generation, kind: _kind, ...view } = e;
-      setSelection((prev) => (prev && prev.generation > generation ? prev : { generation, view }));
+      // Views are sent after Rust's lock is released, so they can arrive out of order; keep
+      // the newest scan's highest `seq` (audit M-2).
+      setSelection((prev) => takeView(prev, { generation, view }));
       return;
     }
     if (pending.current) {
@@ -131,15 +132,18 @@ function App() {
     });
   };
   // A check of "모름" or user data asks first (3A); unchecking never does.
+  // Rust refuses the press if the row is not in the state shown (`checked`), so a view that is
+  // behind can never turn a press without the dialog into a check (audit M-2).
   const press = (node: FlatNode) => {
-    if (!isChecked(sel.rows.get(node.id)?.state)) {
+    const checked = isChecked(sel.rows.get(node.id)?.state);
+    if (!checked) {
       const w = warningFor(node);
       if (w === "strong" || (w === "normal" && !skipNormal)) {
         setModal({ node, kind: w });
         return;
       }
     }
-    send("toggle_select", { id: node.id });
+    send("toggle_select", { id: node.id, checked });
   };
   const pressGroup = (groupId: number) => send("toggle_group", { groupId });
 
@@ -271,7 +275,7 @@ function App() {
           onCancel={() => setModal(null)}
           onConfirm={(dontAsk) => {
             if (dontAsk) setSkipNormal(true);
-            send("toggle_select", { id: modal.node.id });
+            send("toggle_select", { id: modal.node.id, checked: false });
             setModal(null);
           }}
         />

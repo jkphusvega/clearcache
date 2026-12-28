@@ -41,6 +41,20 @@ export function indexSelection(v: SelectionView | null): SelectionIndex {
   };
 }
 
+/** The selection view on screen, with the scan it belongs to. */
+export interface ShownSelection {
+  generation: number;
+  view: SelectionView;
+}
+
+/** Whether an arriving view replaces the shown one: a newer scan, or the same scan's higher
+ * `seq`. Views are sent after Rust's lock is released and can arrive out of order (audit M-2). */
+export function takeView(prev: ShownSelection | null, next: ShownSelection): ShownSelection {
+  if (!prev || next.generation > prev.generation) return next;
+  if (next.generation === prev.generation && next.view.seq > prev.view.seq) return next;
+  return prev;
+}
+
 /** Checks still being counted or a total being recounted: [계산 취소] stays on screen (T11's
  * cancel covers these jobs too, after M2 has finished). */
 export function selectionBusy(sel: SelectionIndex): boolean {
@@ -150,9 +164,14 @@ export function selectionBarText(total: TotalView, readOnly: boolean): BarText {
     return { main: "고른 항목이 없습니다. 비울 폴더를 체크하세요.", empty: true };
   }
   const parts = [`선택 ${total.selected}개`];
-  if (total.status === "recounting") parts.push("합계 계산 중");
-  else if (total.status === "cancelled") parts.push("합계 계산 취소됨 (선택을 바꾸면 다시 계산합니다)");
-  else if (total.selected > 0) {
+  // Without an exact total the bytes are the rows' own results added up: a lower bound
+  // (D21, audit M-5), said as "이상".
+  const lower = () => `비우면 ${formatBytes(total.exclusive_bytes)} 이상 확보`;
+  if (total.status === "recounting") parts.push(`${lower()} (합계 계산 중)`);
+  else if (total.status === "cancelled") parts.push(`${lower()} · 합계 계산 취소됨 (선택을 바꾸면 다시 계산합니다)`);
+  else if (total.status === "failed") {
+    parts.push(`${lower()} · 합계 계산 실패: 고른 폴더 중 사라졌거나 읽을 수 없는 것이 있습니다 (선택을 바꾸면 다시 계산합니다)`);
+  } else if (total.selected > 0) {
     let s = `비우면 ${formatBytes(total.exclusive_bytes)} 확보 (확정)`;
     if (total.unverified_bytes > 0) s += ` + 미검증 ${formatBytes(total.unverified_bytes)} (최대치)`;
     parts.push(s);
@@ -180,6 +199,8 @@ export function refusalText(r: Refusal): string {
       return PARENT_SELECTED;
     case "group_blocked":
       return `고를 수 있는 구성원이 없습니다: ${reasonsText(r.reasons)}`;
+    case "changed":
+      return "그사이 선택 상태가 바뀌었습니다. 화면을 확인하고 다시 누르세요.";
   }
 }
 

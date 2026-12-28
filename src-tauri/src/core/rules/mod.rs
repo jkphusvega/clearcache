@@ -354,9 +354,10 @@ pub fn judge(ctx: &ProtectContext, f: &Facts) -> Verdict {
     if let Some(fixed) = f.fixed {
         return safety(Grade::UserData, Action::Quarantine, fixed_reason(fixed));
     }
-    // A repository's `.git` itself holds its whole history: explain only (audit C-4, user
-    // 2026-12-01). The repository folder stays selectable for removing a repository on purpose.
-    if f.path.is_some_and(|p| p.ends_with(&[".git"])) {
+    // A repository's `.git` holds its whole history: explain only (audit C-4, user 2026-12-01),
+    // and so is everything inside it (`objects`, `lfs`, pack files: audit M-3). The repository
+    // folder stays selectable for removing a repository on purpose.
+    if f.path.is_some_and(|p| p.contains_run(&[".git"])) {
         return safety(Grade::UserData, Action::ExplainOnly, REPO_HISTORY_REASON);
     }
     // 2. Rules: the folder's own, then what it inherits. Pinning covers descendants that no

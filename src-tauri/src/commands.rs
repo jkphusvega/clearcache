@@ -143,14 +143,16 @@ pub fn cancel_scan(session: State<'_, Arc<ScanSession>>) {
     session.cancel();
 }
 
-/// A checkbox press on a row; refused for another scan's generation (D4).
+/// A checkbox press on a row; refused for another scan's generation (D4), and when the screen
+/// showed the row in another state than it is now (`checked`, audit M-2).
 #[tauri::command]
 pub fn toggle_select(
     id: u32,
     generation: u64,
+    checked: bool,
     session: State<'_, Arc<ScanSession>>,
 ) -> Result<SelectionView, Refusal> {
-    selection::toggle_select(session.inner(), generation, id)
+    selection::press_row(session.inner(), generation, id, checked)
 }
 
 #[tauri::command]

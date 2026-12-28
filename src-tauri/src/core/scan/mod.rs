@@ -262,7 +262,7 @@ pub fn unaccounted_bytes(drive_used: u64, total_logical: u64) -> u64 {
     drive_used.saturating_sub(total_logical)
 }
 
-fn pool() -> &'static rayon::ThreadPool {
+pub(crate) fn pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()

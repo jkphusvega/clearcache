@@ -676,3 +676,218 @@ fn selection_uncheck_while_running_drops_the_result() {
     assert_eq!(fx.state(id), None);
     assert_eq!(v.total.selected, 0);
 }
+
+// Audit M3b (2026-12-28, docs/audits/2026-12-28-m3b.md): the repro tests, now asserting the fix.
+mod audit_m3b {
+    use super::*;
+    use crate::core::events::{EventSink, ScanEvent};
+    use crate::core::scan::tree::Blocked;
+    use crate::core::testzone::deny_list;
+    use std::sync::Mutex;
+
+    /// M-1: an M2 row that finishes while the worker is idle queues the union recount (D21);
+    /// the worker must start for it, so the total ends exact.
+    #[test]
+    fn audit_m1_m2_result_with_idle_worker_runs_the_recount() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        write_file(&root.join("store").join("pkg").join("index.js"), 30_000);
+        files(&root.join("proj"), 2);
+        let fx = scan_with(
+            dir,
+            |c| c.accounting_roots = vec![c.root.join("store")],
+            options(real(), false, false),
+        );
+        let (s_id, p_id) = (fx.at("store"), fx.at("proj"));
+        fx.toggle(p_id).unwrap();
+        fx.idle();
+        assert_eq!(fx.state(p_id), Some(RowState::Selected));
+        fx.toggle(s_id).unwrap();
+        assert_eq!(fx.state(s_id), Some(RowState::WaitingM2));
+        let c = {
+            let mut c = rules_cfg(&fx.root, &fx.root.parent().unwrap().join("home"), THRESHOLD);
+            c.accounting_roots = vec![fx.root.join("store")];
+            c
+        };
+        let (_, plan) =
+            walk_phase(&c, &SyncRootDetection::default(), &Progress::default()).unwrap();
+        accounting_phase(
+            &plan,
+            &Win32Opener,
+            &SyncRootDetection::default(),
+            &Progress::default(),
+            &mut |u| {
+                fx.session.apply(fx.gen, &u);
+            },
+        );
+        assert_eq!(fx.state(s_id), Some(RowState::Selected));
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let t = view(&fx.session).unwrap().total;
+            if t.status == TotalStatus::Exact {
+                break;
+            }
+            assert!(Instant::now() < until, "total stuck: {t:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(fx.ran().contains(&Ran::Recount));
+    }
+
+    /// M-2: views are sent outside the lock, so an older one can arrive last. The newest by
+    /// `seq` matches Rust's state; the screen keeps that one.
+    #[test]
+    fn audit_m2_newest_view_by_seq_matches_rust() {
+        struct Sink {
+            events: Mutex<Vec<SelectionView>>,
+            watch: Mutex<Option<u32>>,
+        }
+        impl EventSink for Sink {
+            fn send(&self, e: ScanEvent) {
+                if let EventBody::Selection(v) = e.body {
+                    let w = *self.watch.lock().unwrap();
+                    if let Some(id) = w {
+                        if v.rows.iter().any(|r| r.id == id && r.state == RowState::Selected) {
+                            *self.watch.lock().unwrap() = None;
+                            std::thread::sleep(Duration::from_millis(600));
+                        }
+                    }
+                    self.events.lock().unwrap().push(v);
+                }
+            }
+        }
+        let dir = fixture();
+        let root = dir.path().join("root");
+        files(&root.join("plain"), 3);
+        let c = rules_cfg(&root, &dir.path().join("home"), THRESHOLD);
+        let sink = Arc::new(Sink {
+            events: Mutex::new(Vec::new()),
+            watch: Mutex::new(None),
+        });
+        let session = Arc::new(ScanSession::default());
+        let guard = session.try_begin(Some(sink.clone())).unwrap();
+        let gen = guard.generation;
+        let o = options(real(), false, false);
+        let (r, _) = walk_phase(&c, &o.sync, &Progress::default()).unwrap();
+        assert!(session.set_result(gen, r.clone()));
+        drop(guard);
+        start(&session, gen, o);
+        let id = r
+            .nodes
+            .iter()
+            .find(|n| Path::new(&n.path) == root.join("plain"))
+            .unwrap()
+            .id;
+        *sink.watch.lock().unwrap() = Some(id);
+        toggle_select(&session, gen, id).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let st = view(&session)
+                .unwrap()
+                .rows
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.state);
+            if st == Some(RowState::Selected) {
+                break;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        toggle_select(&session, gen, id).unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        let ev = sink.events.lock().unwrap();
+        let newest = ev.iter().max_by_key(|v| v.seq).unwrap();
+        assert!(newest.rows.is_empty(), "newest view {newest:?}");
+        // The race really happened: the last to arrive is the older one.
+        assert!(ev.last().unwrap().seq < newest.seq);
+    }
+
+    /// M-2: a press the screen made on a row it showed checked (its view behind) never checks
+    /// it, so no warning dialog is skipped.
+    #[test]
+    fn audit_m2_press_on_a_row_shown_in_another_state_is_refused() {
+        let dir = fixture();
+        files(&dir.path().join("root").join("plain"), 3);
+        let fx = scan(dir, options(real(), false, true));
+        let id = fx.at("plain");
+        assert_eq!(fx.state(id), None);
+        assert_eq!(
+            press_row(&fx.session, fx.gen, id, true),
+            Err(Refusal::Changed)
+        );
+        assert_eq!(fx.state(id), None);
+        // Shown as it is: the press goes through, and unchecking needs the same agreement.
+        press_row(&fx.session, fx.gen, id, false).unwrap();
+        assert!(matches!(fx.state(id), Some(RowState::Queued { .. })));
+        assert_eq!(
+            press_row(&fx.session, fx.gen, id, false),
+            Err(Refusal::Changed)
+        );
+        press_row(&fx.session, fx.gen, id, true).unwrap();
+        assert_eq!(fx.state(id), None);
+    }
+
+    /// M-3: rows inside `.git` (the history's contents) cannot be pressed either.
+    #[test]
+    fn audit_m3_rows_inside_git_are_refused() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        write_file(&root.join(r"p3\.git\HEAD"), 10);
+        write_file(&root.join(r"p3\.git\objects\pack\pack-1.pack"), 5000);
+        write_file(&root.join(r"p3\package.json"), 10);
+        let fx = scan(dir, options(real(), false, true));
+        for rel in [r"p3\.git", r"p3\.git\objects", r"p3\.git\objects\pack"] {
+            let id = fx.at(rel);
+            assert_eq!(
+                fx.toggle(id),
+                Err(Refusal::Blocked {
+                    blocked: Blocked::RepoHistory
+                }),
+                "{rel}"
+            );
+        }
+    }
+
+    /// M-4: a check on a very deep folder runs on the scan pool's large stacks (a plain thread
+    /// overflowed in debug builds at depth 200).
+    #[test]
+    fn audit_m4_deep_folder_check_completes() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        let mut p = std::ffi::OsString::from(r"\\?\");
+        p.push(root.join("deep").as_os_str());
+        let mut deep = PathBuf::from(p);
+        for _ in 0..480 {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("f.bin"), vec![b'x'; 100]).unwrap();
+        let fx = scan(dir, options(real(), false, false));
+        let id = fx.at("deep");
+        fx.toggle(id).unwrap();
+        fx.idle();
+        assert_eq!(fx.state(id), Some(RowState::Selected));
+    }
+
+    /// M-6: a recount that fails (a selected folder became unreadable) says so, not "cancelled".
+    #[test]
+    fn audit_m6_recount_failure_is_failed() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        files(&root.join("a"), 2);
+        files(&root.join("b"), 2);
+        fs::hard_link(root.join("a").join("f0.bin"), root.join("b").join("link.bin")).unwrap();
+        let fx = scan(dir, options(real(), false, false));
+        let (a, b) = (fx.at("a"), fx.at("b"));
+        fx.toggle(a).unwrap();
+        fx.toggle(b).unwrap();
+        fx.idle();
+        let _deny = deny_list(&fx.root.join("a"));
+        fx.with(|s| s.cap = 0);
+        fx.toggle(b).unwrap();
+        fx.toggle(b).unwrap();
+        let v = fx.idle();
+        assert!(fx.ran().contains(&Ran::Recount));
+        assert_eq!(v.total.status, TotalStatus::Failed);
+    }
+}

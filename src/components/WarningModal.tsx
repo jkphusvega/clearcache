@@ -33,7 +33,16 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancel.current?.focus();
-    return () => opener?.focus();
+    // Focus that leaves the dialog (a click on the backdrop, then Tab) comes back to it: Tab
+    // stays inside (6A, audit note 5).
+    const keep = (e: FocusEvent) => {
+      if (box.current && e.target instanceof Node && !box.current.contains(e.target)) cancel.current?.focus();
+    };
+    document.addEventListener("focusin", keep);
+    return () => {
+      document.removeEventListener("focusin", keep);
+      opener?.focus();
+    };
   }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {

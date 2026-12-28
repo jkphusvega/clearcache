@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use super::accounting::{
     self, union_total, AccountingUpdate, Failure, FileOpener, OnUnreadable, Root, Scope,
-    ScopeResult, SHARED_KEYS_CAP,
+    ScopeResult, UnionTotal, SHARED_KEYS_CAP,
 };
 use super::events::EventBody;
 use super::rules::{Grade, VerdictSource};
@@ -106,6 +106,10 @@ pub enum Refusal {
     GroupBlocked {
         reasons: Vec<GroupBlock>,
     },
+    /// The screen pressed a row it showed in another state (checked or not) than it is now:
+    /// its view was behind. Refused so a check never skips the warning dialog the screen would
+    /// have shown (audit M-2); the current view is sent again.
+    Changed,
 }
 
 /// Why a group member cannot be selected now.
@@ -153,6 +157,9 @@ pub enum TotalStatus {
     Recounting,
     /// The recount was cancelled; the bytes are the lower bound.
     Cancelled,
+    /// The recount failed: a selected folder vanished or cannot be read now (D16, audit M-6).
+    /// The bytes are the lower bound.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -176,6 +183,9 @@ pub struct RowView {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SelectionView {
+    /// Bumped by every view, under the selection lock: views are sent after the lock is
+    /// released and can arrive out of order, so the screen keeps the highest (audit M-2).
+    pub seq: u64,
     /// Every row with a state, by id.
     pub rows: Vec<RowView>,
     pub groups: Vec<GroupView>,
@@ -225,6 +235,7 @@ enum Recount {
         total: AccountingUpdate,
     },
     Cancelled(u64),
+    Failed(u64),
 }
 
 pub struct Selection {
@@ -243,6 +254,11 @@ pub struct Selection {
     version: u64,
     recount: Recount,
     auto_notice: bool,
+    /// The last view's number (`SelectionView::seq`).
+    view_seq: u64,
+    /// The kept-list union of the selected rows, for `version` (computed once per change, not
+    /// per view).
+    union_cache: Option<(u64, UnionTotal)>,
     opener: Arc<dyn FileOpener + Send>,
     sync: SyncRootDetection,
     max_depth: usize,
@@ -306,6 +322,8 @@ impl Selection {
             version: 0,
             recount: Recount::None,
             auto_notice: false,
+            view_seq: 0,
+            union_cache: None,
             opener: o.opener,
             sync: o.sync,
             max_depth: o.max_depth,
@@ -483,7 +501,7 @@ impl Selection {
             !lists || keys > self.cap
         };
         let current = match self.recount {
-            Recount::Pending(v) | Recount::Cancelled(v) => v == self.version,
+            Recount::Pending(v) | Recount::Cancelled(v) | Recount::Failed(v) => v == self.version,
             Recount::Done { version, .. } => version == self.version,
             Recount::None => false,
         };
@@ -549,31 +567,44 @@ impl Selection {
             .collect()
     }
 
-    fn total(&self) -> TotalView {
+    fn total(&mut self) -> TotalView {
         let selected = self.selected_ids();
         let calculating = self
             .rows
             .values()
             .filter(|r| matches!(r.st, St::Queued(_) | St::Running(_) | St::WaitingM2))
             .count() as u32;
-        let kept: Vec<&ScopeResult> = selected.iter().map(|id| &self.results[id].result).collect();
-        let lower = || {
+        let lower = {
             let mut t = (0u64, 0u64);
-            for r in &kept {
+            for id in &selected {
+                let r = &self.results[id].result;
                 t.0 += r.total.exclusive_bytes;
                 t.1 += r.total.unverified_bytes;
             }
             t
         };
+        let v = self.version;
         let (status, (excl, unver)) = match &self.recount {
-            Recount::Done { version, total } if *version == self.version => (
+            Recount::Done { version, total } if *version == v => (
                 TotalStatus::Exact,
                 (total.exclusive_bytes, total.unverified_bytes),
             ),
-            Recount::Pending(v) if *v == self.version => (TotalStatus::Recounting, lower()),
-            Recount::Cancelled(v) if *v == self.version => (TotalStatus::Cancelled, lower()),
+            Recount::Pending(x) if *x == v => (TotalStatus::Recounting, lower),
+            Recount::Cancelled(x) if *x == v => (TotalStatus::Cancelled, lower),
+            Recount::Failed(x) if *x == v => (TotalStatus::Failed, lower),
             _ => {
-                let t = union_total(&kept);
+                // The union is rebuilt only when the selection changed (audit note 7): near
+                // the cap it holds millions of keys, and a view is made for every event.
+                let t = match self.union_cache {
+                    Some((x, t)) if x == v => t,
+                    _ => {
+                        let kept: Vec<&ScopeResult> =
+                            selected.iter().map(|id| &self.results[id].result).collect();
+                        let t = union_total(&kept);
+                        self.union_cache = Some((v, t));
+                        t
+                    }
+                };
                 (TotalStatus::Exact, (t.exclusive_bytes, t.unverified_bytes))
             }
         };
@@ -586,7 +617,8 @@ impl Selection {
         }
     }
 
-    fn view(&self) -> SelectionView {
+    fn view(&mut self) -> SelectionView {
+        self.view_seq += 1;
         let mut position = HashMap::new();
         let mut n = 0u32;
         for j in &self.queue {
@@ -618,10 +650,12 @@ impl Selection {
             .iter()
             .map(|(gid, members)| self.group_view(*gid, members))
             .collect();
+        let total = self.total();
         SelectionView {
+            seq: self.view_seq,
             rows,
             groups,
-            total: self.total(),
+            total,
             auto_notice: self.auto_notice,
         }
     }
@@ -761,7 +795,37 @@ pub fn toggle_select(
     generation: u64,
     id: u32,
 ) -> Result<SelectionView, Refusal> {
+    press(session, generation, id, None)
+}
+
+/// A press from the screen, with whether the screen showed the row checked. The screen asks
+/// for the warning dialog only when it shows the row unchecked, so a press it made on a row it
+/// still showed checked must not check it (audit M-2): refused with `Changed`, and the current
+/// view is sent again so the screen catches up.
+pub fn press_row(
+    session: &Arc<ScanSession>,
+    generation: u64,
+    id: u32,
+    shown_checked: bool,
+) -> Result<SelectionView, Refusal> {
+    let out = press(session, generation, id, Some(shown_checked));
+    if out == Err(Refusal::Changed) {
+        resend(session, generation);
+    }
+    out
+}
+
+fn press(
+    session: &Arc<ScanSession>,
+    generation: u64,
+    id: u32,
+    shown_checked: Option<bool>,
+) -> Result<SelectionView, Refusal> {
     change(session, generation, |sel, s| {
+        let checked = sel.rows.get(&id).is_some_and(|r| r.st.active());
+        if shown_checked.is_some_and(|shown| shown != checked) {
+            return Err(Refusal::Changed);
+        }
         sel.auto_notice = false;
         match sel.rows.get(&id).map(|r| r.st) {
             Some(st) if st.active() => {
@@ -832,12 +896,24 @@ pub fn clear_auto(session: &Arc<ScanSession>, generation: u64) -> Result<Selecti
 }
 
 pub fn view(session: &ScanSession) -> Option<SelectionView> {
-    session.selection.lock().unwrap().as_ref().map(|s| s.view())
+    session.selection.lock().unwrap().as_mut().map(|s| s.view())
+}
+
+/// Sends the current view again (after a `Changed` refusal).
+fn resend(session: &ScanSession, generation: u64) {
+    let view = {
+        let mut slot = session.selection.lock().unwrap();
+        let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+            return;
+        };
+        sel.view()
+    };
+    session.emit(generation, EventBody::Selection(view));
 }
 
 /// M2's result for a row waiting on it (called by `ScanSession::apply`).
-pub(crate) fn on_m2_update(session: &ScanSession, generation: u64, u: &AccountingUpdate) {
-    let view = {
+pub(crate) fn on_m2_update(session: &Arc<ScanSession>, generation: u64, u: &AccountingUpdate) {
+    let (view, spawn) = {
         let mut slot = session.selection.lock().unwrap();
         let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
             return;
@@ -857,13 +933,18 @@ pub(crate) fn on_m2_update(session: &ScanSession, generation: u64, u: &Accountin
             }
         }
         sel.refresh_total(session);
-        sel.view()
+        // The total may now need a disk recount (D21) while the worker is idle: start it, or
+        // the total stays "합계 계산 중" for good (audit M-1).
+        (sel.view(), claim_worker(sel))
     };
     session.emit(generation, EventBody::Selection(view));
+    if spawn {
+        spawn_worker(session.clone(), generation);
+    }
 }
 
 /// M2 stopped before a waiting row's result came in: it becomes "취소됨".
-pub(crate) fn on_m2_cancelled(session: &ScanSession, generation: u64) {
+pub(crate) fn on_m2_cancelled(session: &Arc<ScanSession>, generation: u64) {
     let view = {
         let mut slot = session.selection.lock().unwrap();
         let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
@@ -951,13 +1032,17 @@ fn worker(session: &Arc<ScanSession>, generation: u64) {
         };
         session.emit(generation, EventBody::Selection(view));
 
-        let out = accounting::account(
-            &scope,
-            opener.as_ref(),
-            &sync,
-            max_depth,
-            job.token.progress(),
-        );
+        // On the scan pool's large stacks, like the walk and M2: the listing recurses as deep
+        // as the folder goes, which overflows a plain thread's stack in debug builds (audit M-4).
+        let out = super::scan::pool().install(|| {
+            accounting::account(
+                &scope,
+                opener.as_ref(),
+                &sync,
+                max_depth,
+                job.token.progress(),
+            )
+        });
 
         let mut apply: Option<AccountingUpdate> = None;
         let view = {
@@ -1011,7 +1096,8 @@ fn worker(session: &Arc<ScanSession>, generation: u64) {
                                 version,
                                 total: r.total,
                             },
-                            _ => Recount::Cancelled(version),
+                            Some(Err(_)) => Recount::Failed(version),
+                            None => Recount::Cancelled(version),
                         };
                     }
                 }

@@ -249,10 +249,13 @@ export interface TotalView {
   selected: number;
   calculating: number;
   /** "recounting" = "합계 계산 중" (D21); the bytes are then a lower bound. */
-  status: "exact" | "recounting" | "cancelled";
+  /** "failed": the recount could not read a selected folder (audit M-6); bytes are a lower bound. */
+  status: "exact" | "recounting" | "cancelled" | "failed";
 }
 
 export interface SelectionView {
+  /** Bumped by every view under Rust's lock; views can arrive out of order, keep the highest. */
+  seq: number;
   rows: { id: number; state: RowState; auto: boolean }[];
   groups: GroupView[];
   total: TotalView;
@@ -267,7 +270,9 @@ export type Refusal =
   | { kind: "no_members" }
   | { kind: "blocked"; blocked: Blocked }
   | { kind: "parent_selected" }
-  | { kind: "group_blocked"; reasons: GroupBlock[] };
+  | { kind: "group_blocked"; reasons: GroupBlock[] }
+  /** The screen showed the row in another state than it is now (audit M-2). */
+  | { kind: "changed" };
 
 /** Every event carries the scan generation it belongs to (eng review D4). */
 export type ScanEvent = { generation: number } & (

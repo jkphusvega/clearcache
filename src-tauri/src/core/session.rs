@@ -195,7 +195,7 @@ impl ScanSession {
     }
 
     /// Applies an accounting update of `generation`; one from an older scan is dropped.
-    pub fn apply(&self, generation: u64, u: &AccountingUpdate) -> bool {
+    pub fn apply(self: &Arc<Self>, generation: u64, u: &AccountingUpdate) -> bool {
         let applied = match self.result.lock().unwrap().as_mut() {
             Some(r) if r.summary.generation == generation => {
                 r.apply(u);
@@ -211,7 +211,7 @@ impl ScanSession {
         applied
     }
 
-    pub fn finish_accounting(&self, generation: u64, completed: bool, ms: u64) -> bool {
+    pub fn finish_accounting(self: &Arc<Self>, generation: u64, completed: bool, ms: u64) -> bool {
         let applied = match self.result.lock().unwrap().as_mut() {
             Some(r) if r.summary.generation == generation => {
                 r.finish_accounting(completed, ms);

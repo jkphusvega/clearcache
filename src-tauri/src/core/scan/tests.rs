@@ -2308,6 +2308,7 @@ mod audit_c {
         let repo = home.join("p3");
         write_file(&repo.join(r".git\HEAD"), 10);
         write_file(&repo.join(r".git\objects\pack.bin"), 5000);
+        write_file(&repo.join(r".git\objects\pack\pack-1.pack"), 5000);
         write_file(&repo.join("package.json"), 10);
         write_file(&repo.join(r"src\a.ts"), 10);
         let env = env_for(&home);
@@ -2339,6 +2340,19 @@ mod audit_c {
             r.targets(git.id),
             Err(NoTarget::Blocked(Blocked::RepoHistory))
         );
+        // Everything inside `.git` too: the history is in `objects` (audit M-3).
+        for p in [
+            repo.join(r".git\objects"),
+            repo.join(r".git\objects\pack"),
+        ] {
+            let n = r
+                .nodes
+                .iter()
+                .find(|n| Path::new(&n.path) == p)
+                .unwrap_or_else(|| panic!("no row {p:?}"));
+            assert_eq!(n.blocked, Some(Blocked::RepoHistory), "{p:?}");
+            assert_eq!(r.targets(n.id), Err(NoTarget::Blocked(Blocked::RepoHistory)));
+        }
         // The repository as a whole, and its working files, can still be picked.
         assert_eq!(r.targets(row(repo.clone()).id), Ok(vec![repo.clone()]));
         assert!(r.targets(row(repo.join("src")).id).is_ok());

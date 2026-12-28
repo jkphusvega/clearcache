@@ -631,9 +631,11 @@ fn blocked_for(
     if input.read_only_volume {
         return Some(Blocked::ReadOnlyVolume);
     }
+    // `.git` and every row inside it (audit C-4, M-3): the judge made them explain-only.
     if v.action == Action::ExplainOnly
-        && x.kind == NodeKind::Folder
-        && crate::core::paths::eq_ci(&x.name, ".git")
+        && Path::new(path)
+            .components()
+            .any(|c| c.as_os_str().to_str().is_some_and(|n| crate::core::paths::eq_ci(n, ".git")))
     {
         return Some(Blocked::RepoHistory);
     }
