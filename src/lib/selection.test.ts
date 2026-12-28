@@ -6,6 +6,7 @@ import {
   indexSelection,
   PARENT_SELECTED,
   refusalText,
+  selectionBusy,
   selectionBarText,
   warningFor,
 } from "./selection";
@@ -144,6 +145,14 @@ describe("indexSelection", () => {
     );
     expect(s.autoCount).toBe(2);
     expect(s.autoNotice).toBe(true);
+  });
+
+  it("busy while a check is counted or the total recounted, not when everything is in", () => {
+    expect(selectionBusy(indexSelection(null))).toBe(false);
+    expect(selectionBusy(indexSelection(view([], { total: total({ selected: 2 }) })))).toBe(false);
+    expect(selectionBusy(indexSelection(view([], { total: total({ calculating: 1 }) })))).toBe(true);
+    expect(selectionBusy(indexSelection(view([], { total: total({ status: "recounting" }) })))).toBe(true);
+    expect(selectionBusy(indexSelection(view([], { total: total({ status: "cancelled" }) })))).toBe(false);
   });
 
   it("refusals in words", () => {

@@ -14,7 +14,7 @@ import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
 import { endRowIds } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
-import { asRefusal, indexSelection, isChecked, refusalText, warningFor } from "./lib/selection";
+import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, warningFor } from "./lib/selection";
 import { SelectionBar } from "./components/SelectionBar";
 import { WarningModal } from "./components/WarningModal";
 
@@ -154,7 +154,8 @@ function App() {
 
   // Only the walk blocks a new scan; starting one during accounting cancels it (D17).
   const walking = phase === "walking";
-  const busy = walking || phase === "accounting";
+  // [계산 취소] also stops checks counted after M2 is done (D5); cancel_scan cancels every job.
+  const busy = walking || phase === "accounting" || selectionBusy(sel);
   // End rows of the filtered column: what the banner counts (tree rows and group-only members).
   const filterRows = useMemo(() => {
     if (!result || !filter) return 0;

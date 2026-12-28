@@ -41,6 +41,12 @@ export function indexSelection(v: SelectionView | null): SelectionIndex {
   };
 }
 
+/** Checks still being counted or a total being recounted: [계산 취소] stays on screen (T11's
+ * cancel covers these jobs too, after M2 has finished). */
+export function selectionBusy(sel: SelectionIndex): boolean {
+  return sel.total.calculating > 0 || sel.total.status === "recounting";
+}
+
 /** Checked: selected or on its way there. A cancelled or failed row shows an empty box. */
 export function isChecked(state: RowState | undefined): boolean {
   return state != null && state.kind !== "cancelled" && state.kind !== "failed";
