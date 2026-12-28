@@ -5,6 +5,7 @@ pub mod accounting;
 pub mod events;
 pub mod paths;
 pub mod protect;
+pub mod quarantine;
 pub mod rules;
 pub mod scan;
 pub mod selection;

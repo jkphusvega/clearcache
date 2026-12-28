@@ -244,7 +244,7 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 추정은 (사람 / CC). 작업마다 커밋하고, 디스크를 바꾸는 코드는 T1의 실험 결과를 먼저 기록한 뒤 쓴다.
 
 - [x] **T0 (P1, ~1일 / ~40분)** — 등록하지 않는 동기화 도구 조사(2차 감사 B2): 네이버 MYBOX, Google Drive(미러), Dropbox, Synology Drive, Syncthing, MEGA. 이 PC에서 설치·등록 여부와 설정 파일 위치를 확인하고, 제품마다 감지 방법(표식 파일, 설정 파일의 폴더 목록, 레지스트리)을 정리해 `SyncRootSource`로 붙인다. 표식 파일은 순회가 보고 `SyncRoot`로 올린다. 테스트: 표식·설정 파일 픽스처, 실패는 그 소스의 실패.
-- [ ] **T1 (P1, ~1일 / ~40분)** — `fsops.rs`와 실험: 핸들 열기, `FILE_ID_INFO`, 상위 사슬, 핸들 rename(`RootDirectory`), 핸들 지우기, SDDL ACL, `GetDiskFreeSpaceExW`. 실험 기록(이 문서 "T1 실험 기록"): 공유 모드별 디렉터리 rename, 상위 핸들 공유 모드, 다른 볼륨 rename, POSIX 지우기. 디버그 TestZone 제한을 여기서 건다.
+- [x] **T1 (P1, ~1일 / ~40분)** — `fsops.rs`와 실험: 핸들 열기, `FILE_ID_INFO`, 상위 사슬, 핸들 rename(`RootDirectory`), 핸들 지우기, SDDL ACL, `GetDiskFreeSpaceExW`. 실험 기록(이 문서 "T1 실험 기록"): 공유 모드별 디렉터리 rename, 상위 핸들 공유 모드, 다른 볼륨 rename, POSIX 지우기. 디버그 TestZone 제한을 여기서 건다.
 - [ ] **T2 (P1, ~1일 / ~30분)** — `store.rs`: `rusqlite`, 스키마·버전, 세 테이블, 먼저 기록, 맞추기, 깨진 DB 처리, 매니페스트 되살리기. `guard.rs`의 격리함 부분: 루트·SID 폴더·ACL 확인(S4), 디버그 TestZone 제한. 루트 설정 값을 `policy.rs`·`protect.rs`에 연결.
 - [ ] **T3 (P1, ~1일 / ~40분)** — 스캔 쪽 준비: 정리 뒤 선택할 수 있는 행과 Temp 구성원의 파일 ID 기록(D5, 못 열면 "확인 불가"로 막음, 비용 측정), `repo_inside`(Q3, `git_below`에서; 순회의 기존 `contains_repo`와 다른 값)와 선택의 처리, `get_selection` 세대, `ScanResult::snapshot(id)`(`targets` 옆, 격리 직전 `check_item`의 `ItemSnapshot`을 선택과 같은 정보로 만듦, 범위 점검 2), `Blocked::Quarantined`, 격리 작업 중 새 스캔·체크·묶음 누름·[미리 고른 것 해제] 거부(D6).
 - [ ] **T4 (P1, ~1.5일 / ~50분)** — 격리 흐름(3절): 관문, 항목별 검사 1~13, Temp 구성원, 앱 실행 확인(`mod.rs`, E4), 진행·결과 이벤트, 취소. 테스트 S2·S3·S6·S7·S9·S10·S11, D4·D10·D13, 바꿔치기, 꺼짐 복구, 쌍둥이.
@@ -275,6 +275,40 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 - 테스트: 설정 파일 해석(계정 여럿, path 없음, 깨진 JSON, `<defaults>`, 엔터티), 소스(없음·있음·깨짐·환경 변수 없음), 표식 찾기(대소문자, 위 폴더), 감지 합치기, 순회 표시와 계산 제외, 스캔 시작 폴더 위 표식, 규칙 폴더 막힘, `check_item` 거부.
 
 **남은 위험.** 표식도 설정 파일도 없는 도구(MYBOX 폴더 동기화, 이름을 바꾼 Syncthing 표식)의 폴더는 여전히 "모름"으로 고를 수 있다. 격리는 되돌릴 수 있고, 완전 삭제 전에 확인 모달이 있다.
+
+## T1 실험 기록 (2026-12-29)
+
+이 PC(Windows 11 Pro 26300, C: NTFS, 관리자 아님)의 TestZone 안에서 쟀다. 결과마다 `fsops_tests.rs`의 테스트가 단언하므로, Windows 동작이 바뀌면 테스트가 깨진다.
+
+| 실험 | 결과 | 테스트 |
+|---|---|---|
+| 폴더 이동, 안의 파일을 다른 프로그램이 R\|W(삭제 공유 없음)로 연 채 | 거부, `0xC0000022`(접근 거부) → `InUse` | `t1_exp_dir_rename_with_open_file_inside` |
+| 같은데 R\|W\|D(삭제 공유 있음) | 거부, `0xC0000022` | 〃 |
+| 같은데 읽기 전용(공유 R) | 거부, `0xC0000022` | 〃 |
+| 안의 하위 폴더 핸들을 연 채 | 거부, `0xC0000022` | 〃 |
+| 안의 파일을 R\|W\|D로 열어 메모리 매핑한 채 | 거부, `0xC0000022` | 〃 |
+| 실패한 폴더 이동 뒤 | 원래 자리 그대로, 격리 폴더는 비어 있음 | `t1_exp_failed_rename_changes_nothing` |
+| 파일 하나 이동, 다른 프로그램이 R\|W로 연 채 | 이동용 열기(`DELETE`)가 `0xC0000043`(공유 위반) → `InUse` | `t1_exp_file_rename_while_open` |
+| 같은데 R\|W\|D | **이동 성공**, 그 프로그램은 옮겨진 파일에 계속 쓴다 | 〃 |
+| 항목의 상위 폴더를 사슬이 삭제 공유 없이 쥔 채 이동 | 성공. 상위를 쥐어도 우리 이동은 막히지 않는다 | `t1_exp_rename_with_source_parent_chain_held` |
+| 목적지 핸들이 속성 읽기·통과 권한만 가진 채 이동 | 성공. 목적지 핸들에 `FILE_ADD_*` 권한이 없어도 된다 | `t1_exp_rename_into_folder_opened_for_attributes_only` |
+| 사슬이 쥔 폴더를 다른 쪽이 rename | 거부 | `t1_held_chain_blocks_renaming_its_folders` |
+| 같은 이름이 이미 있는 곳으로 이동 | `NameCollision`, 양쪽 그대로 | `t1_rename_never_replaces` |
+| 이동 뒤 핸들 | 같은 파일 ID를 가리킨다 | `t1_rename_moves_a_folder_and_a_file_keeping_identity` |
+| 만든 격리 폴더 핸들(`DELETE`, 삭제 공유 없음)을 쥔 채 그 폴더로 사슬 열기 | `0xC0000043` → `InUse`. 핸들을 닫으면 열린다 | 〃 |
+| 지우기, 다른 프로그램이 파일을 R\|W\|D로 연 채 | 파일과 폴더가 바로 사라짐(POSIX 지우기가 쓰임) | `t1_exp_posix_delete_frees_the_name_while_a_reader_has_it_open` |
+| 지우기, 읽기 전용 파일·정션·300단계(MAX_PATH 넘음) | 모두 지움. 정션은 링크만 지우고 대상은 남음 | `t1_delete_tree_*` |
+| 지우기, 잠긴 항목이 있을 때 | 나머지는 지우고 못 지운 개수·크기를 셈, 다시 하면 끝남 | `t1_delete_tree_counts_what_it_could_not_remove_and_goes_on` |
+| 목록 이름 | 한글, 끝 점·공백, 짝 없는 서로게이트(`x\uD800y`)를 바꾸지 않고 그대로 | `t1_list_keeps_names_exactly` |
+
+**정한 것.**
+- 폴더 안에 열린 핸들이 하나라도 있으면 폴더 이동은 공유 모드와 상관없이 실패한다. 반쯤 옮겨지는 일은 없고, S6 "사용 중"은 이 실패로 판정된다. 접근 거부(`0xC0000022`)는 진짜 권한 부족과 구별되지 않아 둘 다 `InUse`로 묶는다. 어느 쪽이든 아무것도 바뀌지 않으므로 거부로 충분하다.
+- 파일 하나는 삭제 공유로 열려 있으면 옮겨진다(쓰던 프로그램이 격리함 안의 파일에 계속 씀). 이 경우는 4절 7번(앱 실행 확인)이 막는다. 7번이 놓친 프로그램이 쓰던 파일은 복원으로 되돌릴 수 있다.
+- 상위 사슬은 그대로 쥔다(우리 이동을 막지 않음). 목적지는 사슬 핸들로 충분하다.
+- 만든 격리 폴더 핸들은 `DELETE`를 가져 실패 시 그 핸들로 지울 수 있다. 쥔 동안 같은 폴더를 사슬로 다시 열 수 없으므로, T4는 만든 핸들을 그대로 쓴다.
+- `hold_chain`은 열기 전에 경로의 모든 이름을 검사한다(`C:\a\..\b`는 디스크를 건드리지 않고 `BadName`).
+
+**하지 않은 것.** 다른 볼륨으로의 핸들 rename(`STATUS_NOT_SAME_DEVICE` 확인)은 하지 않았다. 다른 볼륨에 쓰려면 TestZone 밖에 써야 해서 규칙에 어긋난다. 이동 전 볼륨 번호 비교(4절 6번, S10 테스트는 비교 함수 주입)와 Q1(다른 드라이브는 선택에서 막음)이 이 경우를 맡는다. `FileRenameInformationEx`가 없는 옛 Windows에서의 대체 경로와 예전 방식 지우기 대체 경로도 이 PC에서는 타지 않아 재지 못했다.
 
 ## Eng 리뷰 (2026-12-28)
 
