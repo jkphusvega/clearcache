@@ -7,6 +7,10 @@ import { Tooltip } from "./Tooltip";
 import { CategoryStrip, FilterBanner } from "./CategoryStrip";
 import { FolderTree } from "./FolderTree";
 import { makeNode, makeVerdict } from "../lib/testNodes";
+import { indexSelection } from "../lib/selection";
+import { SelectionBar } from "./SelectionBar";
+import { WarningModal } from "./WarningModal";
+import { useState } from "react";
 import type { CategoryTotal, FlatNode, RuleGroup } from "../types";
 
 afterEach(cleanup);
@@ -272,5 +276,151 @@ describe("filter emphasis (사용자 2026-11-29)", () => {
     expect(screen.getByRole("status").textContent).toContain("'공식 도구'만 보는 중 · 31.0 GB · 5개 항목");
     await user.click(screen.getByRole("button", { name: "전체 보기" }));
     expect(onClear).toHaveBeenCalledOnce();
+  });
+});
+
+describe("selection (T12)", () => {
+  const safe = makeVerdict({ grade: "safe", source: "rule" });
+  const unknown = makeVerdict({ grade: "unknown" });
+  const nodes: FlatNode[] = [
+    makeNode({ id: 0, parent_id: null, name: "me", path: "C:\\Users\\me", tree_bytes: 300, verdict: makeVerdict(), blocked: null }),
+    makeNode({ id: 1, name: "cache", tree_bytes: 200, verdict: safe, blocked: null }),
+    makeNode({ id: 2, name: "misc", tree_bytes: 100, verdict: unknown, blocked: null }),
+    makeNode({ id: 3, name: "target", path: "C:\\Users\\me\\a\\target", tree_bytes: 60, verdict: safe, blocked: null, group_id: 0, in_tree: false }),
+    makeNode({ id: 4, name: "target", path: "C:\\Users\\me\\b\\target", tree_bytes: 30, verdict: safe, blocked: null, group_id: 0, in_tree: false }),
+  ];
+  const groups: RuleGroup[] = [
+    { id: 0, rule_id: "cargo-target", name: "target", count: 2, tree_bytes: 90, members: [3, 4], category: "clean_now" },
+  ];
+  const sel = indexSelection({
+    rows: [
+      { id: 1, state: { kind: "selected" }, auto: true },
+      { id: 3, state: { kind: "queued", position: 1 }, auto: false },
+    ],
+    groups: [{ id: 0, check: "some", checked: 1, calculating: 1, selectable: 1, blocked: [] }],
+    total: { exclusive_bytes: 200, unverified_bytes: 0, selected: 1, calculating: 1, status: "exact" },
+    auto_notice: true,
+  });
+  const tree = (onPress = vi.fn(), onPressGroup = vi.fn()) => (
+    <FolderTree
+      nodes={nodes}
+      groups={groups}
+      expanded={new Set([0])}
+      onToggle={() => {}}
+      openGroups={new Set([0])}
+      onToggleGroup={() => {}}
+      sort="size"
+      onSort={() => {}}
+      filter={null}
+      rulesFailed={false}
+      selection={sel}
+      onPress={onPress}
+      onPressGroup={onPressGroup}
+    />
+  );
+
+  it("boxes show Rust's state: checked with 자동, busy with aria-busy, partial group as mixed", () => {
+    render(tree());
+    expect(screen.getByRole("checkbox", { name: "cache 선택" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByText("자동")).toHaveLength(1);
+    const busy = screen.getAllByRole("checkbox", { name: "target 선택" }).find((b) => b.getAttribute("aria-busy") === "true")!;
+    expect(document.getElementById(busy.getAttribute("aria-describedby")!)!.textContent).toBe("대기 중 (1번째)");
+    expect(screen.getByRole("checkbox", { name: "target × 2개 선택" }).getAttribute("aria-checked")).toBe("mixed");
+    expect(screen.getByText(/2개 중 1개 선택 · 계산 중 1개/)).toBeTruthy();
+  });
+
+  it("Space and click press a box; a group press goes by group id", async () => {
+    const user = userEvent.setup();
+    const onPress = vi.fn();
+    const onPressGroup = vi.fn();
+    render(tree(onPress, onPressGroup));
+    const misc = screen.getByRole("checkbox", { name: "misc 선택" });
+    misc.focus();
+    await user.keyboard(" ");
+    expect(onPress).toHaveBeenLastCalledWith(nodes[2]);
+    await user.click(screen.getByRole("checkbox", { name: "target × 2개 선택" }));
+    expect(onPressGroup).toHaveBeenCalledWith(0);
+  });
+
+  it("the bar says what is selected and offers to clear the auto-checked rows", async () => {
+    const user = userEvent.setup();
+    const onClearAuto = vi.fn();
+    render(<SelectionBar selection={sel} readOnly={false} onClearAuto={onClearAuto} />);
+    expect(screen.getByRole("status").textContent).toContain("선택 1개 · 비우면 200 B 확보 (확정) · 계산 중 1개 (합계에 아직 없음)");
+    expect(screen.getByRole("status").textContent).toContain("규칙이 '안전'으로 판정한 1개를 미리 골랐습니다");
+    await user.click(screen.getByRole("button", { name: "미리 고른 것 해제" }));
+    expect(onClearAuto).toHaveBeenCalledOnce();
+  });
+});
+
+describe("WarningModal (3A, 6A)", () => {
+  const node = makeNode({ id: 5, name: "Downloads", path: "C:\\Users\\me\\Downloads", tree_bytes: 2 * GIB, verdict: makeVerdict({ grade: "user_data", source: "rule", reason: "내려받은 파일" }) });
+
+  function Harness({ kind, onConfirm }: { kind: "normal" | "strong"; onConfirm: (d: boolean) => void }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          열기
+        </button>
+        {open && (
+          <WarningModal
+            node={node}
+            kind={kind}
+            rulesFailed={false}
+            onCancel={() => setOpen(false)}
+            onConfirm={(d) => {
+              onConfirm(d);
+              setOpen(false);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  it("focus starts on 취소, Tab stays inside, Esc cancels and focus returns to the opener", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    render(<Harness kind="normal" onConfirm={onConfirm} />);
+    const opener = screen.getByRole("button", { name: "열기" });
+    await user.click(opener);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "취소" }));
+    expect(dialog.textContent).toContain("고르기만 해서는 아무것도 옮겨지지 않습니다.");
+    for (let i = 0; i < 5; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("normal: 선택 with 다시 묻지 않기 reports it", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    render(<Harness kind="normal" onConfirm={onConfirm} />);
+    await user.click(screen.getByRole("button", { name: "열기" }));
+    await user.click(screen.getByLabelText("이번 스캔 동안 다시 묻지 않기"));
+    await user.click(screen.getByRole("button", { name: "선택" }));
+    expect(onConfirm).toHaveBeenCalledWith(true);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "열기" }));
+  });
+
+  it("strong: 선택 only after the confirm box, no 다시 묻지 않기", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    render(<Harness kind="strong" onConfirm={onConfirm} />);
+    await user.click(screen.getByRole("button", { name: "열기" }));
+    expect(screen.getByText("사용자 데이터로 고정된 폴더입니다")).toBeTruthy();
+    expect(screen.queryByLabelText("이번 스캔 동안 다시 묻지 않기")).toBeNull();
+    const select = screen.getByRole("button", { name: "선택" });
+    expect((select as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByLabelText("이 폴더 안의 파일을 직접 확인했습니다"));
+    await user.click(select);
+    expect(onConfirm).toHaveBeenCalledWith(false);
   });
 });

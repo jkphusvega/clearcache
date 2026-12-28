@@ -1,9 +1,10 @@
-// Pick a target, scan, show the verdicts (M3a): the summary strip, rule groups and the ≥1 GB
-// tree. Accounting fills the size column afterwards (D13). The UI sends only target ids to
-// Rust; it never holds a path it could send back.
+// Pick a target, scan, show the verdicts: the summary strip, rule groups and the ≥1 GB tree.
+// Accounting fills the size column afterwards (D13). Selection (M3b) is Rust's: the screen
+// draws the view Rust sends with every change and sends presses back by row id. The UI sends
+// only ids to Rust; it never holds a path it could send back.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, makeChannel } from "./lib/backend";
-import type { Category, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
+import type { Category, FlatNode, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget, SelectionView } from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
 import { TargetPicker } from "./components/TargetPicker";
 import { ProgressBar } from "./components/ProgressBar";
@@ -13,6 +14,9 @@ import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
 import { endRowIds } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
+import { asRefusal, indexSelection, isChecked, refusalText, warningFor } from "./lib/selection";
+import { SelectionBar } from "./components/SelectionBar";
+import { WarningModal } from "./components/WarningModal";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
 
@@ -27,6 +31,12 @@ function App() {
   const [openGroups, setOpenGroups] = useState<ReadonlySet<number>>(new Set());
   const [sort, setSort] = useState<SortKey>("size");
   const [filter, setFilter] = useState<Category | null>(null);
+  // The latest selection view Rust sent, with the scan it belongs to (D4).
+  const [selection, setSelection] = useState<{ generation: number; view: SelectionView } | null>(null);
+  const [modal, setModal] = useState<{ node: FlatNode; kind: "normal" | "strong" } | null>(null);
+  // "이번 스캔 동안 다시 묻지 않기" (3A): the normal dialog only, until the next scan.
+  const [skipNormal, setSkipNormal] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
   // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
@@ -46,8 +56,13 @@ function App() {
       setProgress(e);
       return;
     }
-    // The selection view (T11) is drawn from T12 on; it never changes the scan result.
-    if (e.kind === "selection") return;
+    // Selection views come in order on this channel; the newest one of the newest scan wins.
+    // Only events are taken, never command replies, so a late reply cannot undo a newer view.
+    if (e.kind === "selection") {
+      const { generation, kind: _kind, ...view } = e;
+      setSelection((prev) => (prev && prev.generation > generation ? prev : { generation, view }));
+      return;
+    }
     if (pending.current) {
       pending.current.push(e);
       return;
@@ -67,6 +82,10 @@ function App() {
     setExpanded(new Set([0]));
     setOpenGroups(new Set());
     setFilter(null);
+    setSelection(null);
+    setModal(null);
+    setSkipNormal(false);
+    setRefusal(null);
     setPhase("walking");
     pending.current = [];
     const channel = makeChannel<ScanEvent>();
@@ -98,6 +117,31 @@ function App() {
   };
 
   const cancel = () => invoke("cancel_scan");
+
+  const generation = result?.summary.generation ?? 0;
+  const sel = useMemo(
+    () => indexSelection(selection && selection.generation === generation ? selection.view : null),
+    [selection, generation],
+  );
+  const send = (cmd: string, args: Record<string, unknown>) => {
+    setRefusal(null);
+    invoke(cmd, { ...args, generation }).catch((e) => {
+      const r = asRefusal(e);
+      setRefusal(r ? refusalText(r) : String(e));
+    });
+  };
+  // A check of "모름" or user data asks first (3A); unchecking never does.
+  const press = (node: FlatNode) => {
+    if (!isChecked(sel.rows.get(node.id)?.state)) {
+      const w = warningFor(node);
+      if (w === "strong" || (w === "normal" && !skipNormal)) {
+        setModal({ node, kind: w });
+        return;
+      }
+    }
+    send("toggle_select", { id: node.id });
+  };
+  const pressGroup = (groupId: number) => send("toggle_group", { groupId });
 
   const flip = (prev: ReadonlySet<number>, id: number) => {
     const next = new Set(prev);
@@ -180,6 +224,7 @@ function App() {
           />
         )}
         {result?.summary.sync_root_detection.all_failed && <Notice>{SYNC_FAILED_LINE}</Notice>}
+        {refusal && <Notice>{refusal}</Notice>}
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
           {result ? (
             <FolderTree
@@ -193,6 +238,9 @@ function App() {
               onSort={() => setSort((s) => (s === "size" ? "grade" : "size"))}
               filter={filter}
               rulesFailed={result.summary.rules_failed != null}
+              selection={sel}
+              onPress={press}
+              onPressGroup={pressGroup}
             />
           ) : (
             <div className="px-3 py-16 text-center text-sm text-fg-muted">
@@ -206,7 +254,27 @@ function App() {
         </div>
       </main>
 
+      {result && (
+        <SelectionBar
+          selection={sel}
+          readOnly={result.nodes[0]?.read_only_volume ?? false}
+          onClearAuto={() => send("clear_auto_selection", {})}
+        />
+      )}
       {result && <Summary summary={result.summary} />}
+      {modal && result && (
+        <WarningModal
+          node={modal.node}
+          kind={modal.kind}
+          rulesFailed={result.summary.rules_failed != null}
+          onCancel={() => setModal(null)}
+          onConfirm={(dontAsk) => {
+            if (dontAsk) setSkipNormal(true);
+            send("toggle_select", { id: modal.node.id });
+            setModal(null);
+          }}
+        />
+      )}
     </div>
   );
 }

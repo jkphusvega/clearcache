@@ -1,11 +1,13 @@
 // The results table (design review 1B, 1C, 6A, 6B). Columns: check · name · path · size ·
 // top extensions · modified · verdict. Groups of folders matched by the same rule come first,
-// then the folder tree. M3a shows verdicts only: every checkbox is aria-disabled and says why.
+// then the folder tree. Checkboxes show Rust's selection (T11/T12): a press goes back to Rust by
+// id; a box that cannot be picked is aria-disabled and says why (6A).
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { Category, FlatNode, RuleGroup } from "../types";
 import { formatBytes, formatDate, formatExactBytes } from "../lib/format";
-import { sizeLabel } from "../lib/sizeLabel";
-import { blockedText, NOT_YET_SELECTABLE, reasonLine } from "../lib/grade";
+import { sizeLabel, type SizeSel } from "../lib/sizeLabel";
+import { blockedText, reasonLine } from "../lib/grade";
+import { boxState, EMPTY_SELECTION, groupBox, type BoxState, type SelectionIndex } from "../lib/selection";
 import { filteredRows, groupViews, visibleRows, type SortKey } from "../lib/sortTree";
 import { Chevron, CloudIcon, LinkIcon, LockIcon } from "./icons";
 import { Chip, VerdictCell } from "./GradeBadge";
@@ -25,6 +27,10 @@ interface Props {
   onSort: () => void;
   filter: Category | null;
   rulesFailed: boolean;
+  selection?: SelectionIndex;
+  /** A press on a row's box (not called for a disabled one). */
+  onPress?: (node: FlatNode) => void;
+  onPressGroup?: (groupId: number) => void;
 }
 
 const SIZE_TONE: Record<string, string> = {
@@ -50,7 +56,7 @@ const ColumnsContext = createContext<Columns>({ exts: true, date: true });
 export const MEMBER_PAGE = 200;
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus";
 
-function SizeCell({ node }: { node: FlatNode }) {
+function SizeCell({ node, sel }: { node: FlatNode; sel?: SizeSel }) {
   if (node.kind === "rest") {
     return (
       <Tooltip content={formatExactBytes(node.tree_bytes)} block>
@@ -61,7 +67,7 @@ function SizeCell({ node }: { node: FlatNode }) {
       </Tooltip>
     );
   }
-  const l = sizeLabel(node);
+  const l = sizeLabel(node, sel);
   const body = (
     <div>
       <div className={`font-medium tabular-nums ${SIZE_TONE[l.kind]}`}>{l.text}</div>
@@ -93,30 +99,56 @@ function TopExts({ node }: { node: FlatNode }) {
   );
 }
 
+/** A row box, or a group box that can also be partly checked (D7). */
+type Box = BoxState | { kind: "mixed"; tip?: string };
+
 /**
- * M3a has no selection: the box can take focus and only says why it cannot be picked (6A).
- * A plain element with the checkbox role, not an <input>, so no click or key can ever tick it.
+ * The checkbox (6A): a plain element with the checkbox role, not an <input>, so the screen
+ * never ticks it itself; it only shows what Rust sent. A blocked box takes focus, stays as it
+ * is on click or Space, and says why. A busy one (queued, calculating) shows the spinner (2A).
  */
-function SelectBox({ label, reason }: { label: string; reason: string }) {
-  return (
-    <Tooltip content={reason}>
-      <span
-        role="checkbox"
-        aria-checked="false"
-        aria-disabled="true"
-        aria-label={`${label} 선택`}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === " ") e.preventDefault();
-        }}
-        className={`mt-0.5 inline-block h-3.5 w-3.5 cursor-not-allowed rounded-sm border border-line-control bg-surface-sunken ${FOCUS}`}
-      />
-    </Tooltip>
+function SelectBox({ label, box, onPress, tip }: { label: string; box: Box; onPress?: () => void; tip?: string }) {
+  const disabled = box.kind === "blocked";
+  const busy = box.kind === "busy";
+  const checked = box.kind === "checked" || busy ? "true" : box.kind === "mixed" ? "mixed" : "false";
+  const press = () => {
+    if (!disabled) onPress?.();
+  };
+  const content = box.kind === "blocked" ? box.reason : busy ? box.text : (tip ?? (box.kind === "mixed" ? box.tip : undefined));
+  const look = busy
+    ? "animate-spin rounded-full border-2 border-busy border-t-transparent"
+    : `rounded-sm border ${
+        disabled
+          ? "cursor-not-allowed border-line-control bg-surface-sunken"
+          : checked === "false"
+            ? "cursor-pointer border-line-control bg-surface hover:border-fg-secondary"
+            : "cursor-pointer border-primary bg-primary text-fg-on-primary"
+      }`;
+  const el = (
+    <span
+      role="checkbox"
+      aria-checked={checked}
+      aria-disabled={disabled ? "true" : undefined}
+      aria-busy={busy ? "true" : undefined}
+      aria-label={`${label} 선택`}
+      tabIndex={0}
+      onClick={press}
+      onKeyDown={(e) => {
+        if (e.key === " " || e.key === "Enter") {
+          e.preventDefault();
+          press();
+        }
+      }}
+      className={`mt-0.5 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[10px] leading-none ${look} ${FOCUS}`}
+    >
+      {checked === "true" && !busy ? "✓" : checked === "mixed" ? "–" : null}
+    </span>
   );
+  return content ? <Tooltip content={content}>{el}</Tooltip> : el;
 }
 
-function reasonOf(n: FlatNode): string {
-  return n.blocked ? blockedText(n.blocked) : NOT_YET_SELECTABLE;
+function restReason(n: FlatNode): string {
+  return n.blocked ? blockedText(n.blocked) : "표에 없는 작은 항목 모음입니다. 탐색기에서 확인하세요";
 }
 
 /** Hidden columns (6B) still reach the user through the name's tooltip. */
@@ -140,9 +172,14 @@ interface RowProps {
   accent?: Category;
   /** Filter view is on: every row keeps a stripe's width so the columns line up. */
   filtering?: boolean;
+  box: Box;
+  boxTip?: string;
+  auto?: boolean;
+  onPress?: () => void;
+  sizeSel?: SizeSel;
 }
 
-function Row({ node, path, depth, toggle, name, verdict, context, accent, filtering }: RowProps) {
+function Row({ node, path, depth, toggle, name, verdict, context, accent, filtering, box, boxTip, auto, onPress, sizeSel }: RowProps) {
   const rest = node.kind === "rest";
   const cols = useContext(ColumnsContext);
   const style = accent ? CATEGORY_STYLE[accent] : null;
@@ -153,13 +190,16 @@ function Row({ node, path, depth, toggle, name, verdict, context, accent, filter
     >
       <td className={`px-3 py-2 ${filtering ? `border-l-4 ${style ? style.stripe : "border-l-transparent"}` : ""}`}>
         {rest ? (
-          <Tooltip content={reasonOf(node)}>
-            <span className="inline-block w-3.5 text-center text-fg-muted" aria-label={reasonOf(node)}>
+          <Tooltip content={restReason(node)}>
+            <span className="inline-block w-3.5 text-center text-fg-muted" aria-label={restReason(node)}>
               ·
             </span>
           </Tooltip>
         ) : (
-          <SelectBox label={node.name} reason={reasonOf(node)} />
+          <div className="flex flex-col items-start gap-0.5">
+            <SelectBox label={node.name} box={box} onPress={onPress} tip={boxTip} />
+            {auto && <Chip>자동</Chip>}
+          </div>
         )}
       </td>
       <td className="px-3 py-2">
@@ -182,7 +222,7 @@ function Row({ node, path, depth, toggle, name, verdict, context, accent, filter
       </td>
       <td className="min-w-0 px-3 py-2">{path ? <PathText path={path} /> : <span className="text-fg-faint">—</span>}</td>
       <td className="px-3 py-2">
-        <SizeCell node={node} />
+        <SizeCell node={node} sel={sizeSel} />
       </td>
       {cols.exts && <td className="px-3 py-2">{rest ? <span className="text-fg-faint">—</span> : <TopExts node={node} />}</td>}
       {cols.date && <td className="px-3 py-2 text-xs tabular-nums text-fg-muted">{formatDate(node.last_modified)}</td>}
@@ -228,6 +268,9 @@ export function FolderTree({
   onSort,
   filter,
   rulesFailed,
+  selection = EMPTY_SELECTION,
+  onPress,
+  onPressGroup,
 }: Props) {
   const rows = useMemo(
     () => (filter ? filteredRows(nodes, filter, sort) : visibleRows(nodes, expanded, sort)),
@@ -241,6 +284,17 @@ export function FolderTree({
   const exts = useMedia("(min-width: 1280px)");
   const date = useMedia("(min-width: 1080px)");
   const cols = useMemo(() => ({ exts, date }), [exts, date]);
+  // A row's box, its "자동" mark and what its size cell needs to know (2A, 3B, D22).
+  const selOf = (n: FlatNode) => {
+    const box = boxState(nodes, n, selection);
+    const row = selection.rows.get(n.id);
+    return {
+      box,
+      auto: row?.auto ?? false,
+      onPress: onPress ? () => onPress(n) : undefined,
+      sizeSel: { state: row?.state, auto: row?.auto ?? false, selectable: box.kind === "empty" } satisfies SizeSel,
+    };
+  };
   const pathOf = (n: FlatNode) => (n.path ? n.path : n.parent_id != null ? (nodes[n.parent_id]?.path ?? "") : "");
 
   const nameOf = (n: FlatNode, strong: boolean, inGroup = false) => (
@@ -281,14 +335,24 @@ export function FolderTree({
         {views.map(({ group, members }) => {
           const open = openGroups.has(group.id);
           const first = members[0];
-          const blockedAll = members.every((m) => m.blocked != null);
-          const groupNode: FlatNode = { ...first, id: -1 - group.id, name: `${group.name} × ${group.count}개`, tree_bytes: group.tree_bytes, logical_bytes: group.tree_bytes, accounting: "none", exclusive_bytes: null, top_exts: [], last_modified: null, group_id: null };
+          const gb = groupBox(group, selection.groups.get(group.id), members);
+          const groupNode: FlatNode = { ...first, id: -1 - group.id, name: `${group.name} × ${group.count}개`, tree_bytes: group.tree_bytes, logical_bytes: group.tree_bytes, accounting: "none", exclusive_bytes: null, top_exts: [], last_modified: null, group_id: null, blocked: null };
+          const groupBoxState: Box = gb.disabled
+            ? { kind: "blocked", reason: gb.disabled }
+            : gb.check === "all"
+              ? { kind: "checked" }
+              : gb.check === "some"
+                ? { kind: "mixed", tip: gb.tooltip }
+                : { kind: "empty" };
           return [
             <Row
               key={`g${group.id}`}
-              node={{ ...groupNode, blocked: blockedAll ? first.blocked : null }}
+              node={groupNode}
               path=""
               depth={0}
+              box={groupBoxState}
+              boxTip={gb.tooltip}
+              onPress={onPressGroup ? () => onPressGroup(group.id) : undefined}
               toggle={{
                 open,
                 onClick: () => {
@@ -302,7 +366,12 @@ export function FolderTree({
                   onToggleGroup(group.id);
                 },
               }}
-              name={<span className="truncate font-medium">{groupNode.name}</span>}
+              name={
+                <>
+                  <span className="truncate font-medium">{groupNode.name}</span>
+                  {gb.line && <span className="truncate text-xs text-fg-muted">· {gb.line}</span>}
+                </>
+              }
               verdict={verdictOf(first)}
             />,
             ...(open
@@ -318,6 +387,7 @@ export function FolderTree({
                       verdict={verdictOf(m)}
                       accent={filter ?? undefined}
                       filtering={filter != null}
+                      {...selOf(m)}
                     />
                   ))
               : []),
@@ -347,6 +417,7 @@ export function FolderTree({
             toggle={hasChildren ? { open: expanded.has(node.id), onClick: () => onToggle(node.id) } : undefined}
             name={nameOf(node, filter != null && !context)}
             verdict={verdictOf(node)}
+            {...selOf(node)}
           />
         ))}
       </tbody>

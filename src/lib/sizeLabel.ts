@@ -2,7 +2,7 @@
 // only an `exclusive_bytes` result may be called "실제 확보"; everything else is a maximum,
 // an occupancy, or a pending/cancelled state (D13, D16, SPEC "4. 메인 화면").
 
-import type { FlatNode } from "../types";
+import type { FlatNode, RowState } from "../types";
 import { formatBytes, formatExactBytes } from "./format";
 
 export type SizeKind =
@@ -40,8 +40,18 @@ type SizeInput = Pick<
 >;
 
 export const UNMEASURED_TOOLTIP = "측정하지 않음. '스캔되지 않은 용량'에 포함";
+export const CHECK_TO_COUNT = "체크하면 실제 확보량을 계산합니다";
 
-export function sizeLabel(n: SizeInput): SizeLabel {
+/** The row's selection, when the screen has one (T12). */
+export interface SizeSel {
+  state?: RowState;
+  /** Checked right after the scan (3B): its queue place goes to the tooltip only (D5). */
+  auto: boolean;
+  /** Could be checked now: an unmeasured size then says a check measures it (D22). */
+  selectable: boolean;
+}
+
+export function sizeLabel(n: SizeInput, sel?: SizeSel): SizeLabel {
   const partial = n.partial ? `일부만 측정 (${n.skipped_descendants}개 폴더 읽기 불가)` : undefined;
 
   if (n.logical_bytes == null) {
@@ -68,6 +78,23 @@ export function sizeLabel(n: SizeInput): SizeLabel {
 
   if (n.accounting === "pending") {
     return { kind: "calculating", text: logical, detail: "확보량 계산 중", partial, tooltip };
+  }
+  // A checked row on its way (2A, D5): a row the user pressed shows its queue place; an
+  // auto-checked one says "계산 중" and keeps the place for the tooltip.
+  const st = sel?.state;
+  if (st && (st.kind === "queued" || st.kind === "running" || st.kind === "waiting_m2")) {
+    const place = st.kind === "queued" ? `대기 중 (${st.position}번째)` : undefined;
+    const detail = place && !sel.auto ? place : "확보량 계산 중";
+    return {
+      kind: "calculating",
+      text: logical,
+      detail,
+      partial,
+      tooltip: place && sel.auto ? `${tooltip}\n${place}` : tooltip,
+    };
+  }
+  if (st?.kind === "cancelled") {
+    return { kind: "cancelled", text: logical, detail: "확보량 계산 취소됨 · 다시 체크하면 계산합니다", partial, tooltip };
   }
   if (n.accounting === "cancelled") {
     return { kind: "cancelled", text: logical, detail: "확보량 계산 취소됨", partial, tooltip };
@@ -118,6 +145,6 @@ export function sizeLabel(n: SizeInput): SizeLabel {
     text: logical,
     detail: n.accounting === "unverified" ? "최대치(미검증) · 동기화 폴더 확인 불가" : "최대치(미검증)",
     partial,
-    tooltip,
+    tooltip: sel?.selectable ? `${tooltip}\n${CHECK_TO_COUNT}` : tooltip,
   };
 }

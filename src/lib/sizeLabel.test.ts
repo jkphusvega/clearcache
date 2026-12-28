@@ -45,6 +45,25 @@ describe("sizeLabel", () => {
     expect(l.tooltip).toContain("미검증(최대치): 2,147,483,648");
   });
 
+  it("a checked row on its way: the pressed one shows its queue place, an auto one only in the tooltip (D5)", () => {
+    const pressed = sizeLabel(base, { state: { kind: "queued", position: 2 }, auto: false, selectable: false });
+    expect(pressed.kind).toBe("calculating");
+    expect(pressed.detail).toBe("대기 중 (2번째)");
+    const auto = sizeLabel(base, { state: { kind: "queued", position: 5 }, auto: true, selectable: false });
+    expect(auto.detail).toBe("확보량 계산 중");
+    expect(auto.tooltip).toContain("대기 중 (5번째)");
+    const running = sizeLabel(base, { state: { kind: "running" }, auto: false, selectable: false });
+    expect(running.detail).toBe("확보량 계산 중");
+    const cancelled = sizeLabel(base, { state: { kind: "cancelled" }, auto: false, selectable: true });
+    expect(cancelled.kind).toBe("cancelled");
+  });
+
+  it("an unmeasured size says a check measures it, only where a check is possible (D22)", () => {
+    expect(sizeLabel(base, { auto: false, selectable: true }).tooltip).toContain("체크하면 실제 확보량을 계산합니다");
+    expect(sizeLabel(base, { auto: false, selectable: false }).tooltip).not.toContain("체크하면");
+    expect(sizeLabel(base).tooltip).not.toContain("체크하면");
+  });
+
   it("failed accounting says why (D16)", () => {
     const gone = sizeLabel({ ...base, accounting: "failed", accounting_failure: "root_unreadable" });
     expect(gone.kind).toBe("failed");

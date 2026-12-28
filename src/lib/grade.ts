@@ -189,5 +189,3 @@ export function blockedText(b: Blocked): string {
   }
 }
 
-/** M3a has no selection yet: what a checkbox that could be picked says. */
-export const NOT_YET_SELECTABLE = "고르기는 다음 단계에서 켭니다";
