@@ -168,7 +168,8 @@ pub struct ScopeResult {
 }
 
 /// Over this many kept keys (all selected rows together) the selection total recounts the union
-/// on disk instead (D18, D21). About 50 MB (estimate).
+/// on disk instead (D18, D21). About 170 MiB of kept lists at the cap (measured: ~88 B a key,
+/// T13); the recount itself peaks higher (~400 B a file in the union, freed when it ends).
 pub const SHARED_KEYS_CAP: usize = 2_000_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
