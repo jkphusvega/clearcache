@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::paths;
 use crate::core::scan::attrs::{self, EntryKind};
-use crate::core::scan::policy::{QUARANTINE_DIR, ROOT_SYSTEM_FILES};
+use crate::core::scan::policy::{self, QUARANTINE_DIR, ROOT_SYSTEM_FILES};
 use crate::core::scan::syncroots::{self, SyncRootDetection};
 
 /// Protected at the root of any drive, with everything below (SPEC 안전 규칙).
@@ -571,6 +571,8 @@ pub struct ProtectContext {
     credential_dirs: Vec<CanonPath>,
     sync_roots: Vec<CanonPath>,
     sync_all_failed: bool,
+    /// The configured quarantine root (`policy::quarantine_root`), besides the name check.
+    quarantine_root: Option<CanonPath>,
     /// `USERPROFILE` as given, for bounding the gap of an unresolved location.
     home_text: Option<PathBuf>,
     /// Locations that could not be resolved. Kept instead of dropped, so the paths they would
@@ -621,6 +623,8 @@ impl ProtectContext {
             .filter_map(|(var, rel)| resolve(var, rel, false))
             .collect();
         ctx.system_root = system_root;
+        ctx.quarantine_root =
+            policy::quarantine_root(env("SystemRoot").as_deref()).and_then(|q| CanonPath::new(&q));
         ctx.user_home = user_home;
         ctx.personal_folders = personal;
         ctx.credential_dirs = credential;
@@ -650,7 +654,10 @@ impl ProtectContext {
         let mut ctx = Self::new(env, sync);
         // The Windows folder comes from the API below, not from the environment.
         ctx.unresolved.retain(|u| u.what != "%SystemRoot%");
-        ctx.system_root = paths::windows_dir().and_then(|w| CanonPath::new(&w));
+        let windows = paths::windows_dir();
+        ctx.system_root = windows.as_deref().and_then(CanonPath::new);
+        ctx.quarantine_root =
+            policy::quarantine_root(windows.as_deref()).and_then(|q| CanonPath::new(&q));
         if ctx.system_root.is_none() {
             ctx.unresolved.push(Unresolved {
                 what: "GetSystemWindowsDirectoryW".into(),
@@ -763,8 +770,16 @@ impl ProtectContext {
         {
             out.add(Self_(Reason::System));
         }
-        if paths::eq_ci(first, QUARANTINE_DIR) {
+        let quarantine = self.quarantine_root.as_ref();
+        if paths::eq_ci(first, QUARANTINE_DIR) || quarantine.is_some_and(|q| c.starts_with(q)) {
             out.add(Self_(Reason::Quarantine));
+        }
+        // A folder above the root holds it (the debug root sits in the TestZone). The drive root
+        // has its own reason below.
+        if !c.comps.is_empty()
+            && quarantine.is_some_and(|q| q.starts_with(c) && q.comps.len() > c.comps.len())
+        {
+            out.add(Contains(Reason::Quarantine));
         }
         for name in c.comps.iter().filter_map(|x| credential_dir(x)) {
             out.add(Self_(Reason::CredentialFile { name }));
@@ -1199,6 +1214,33 @@ mod tests {
         ] {
             assert_eq!(prot(&ctx, p), Some(Self_(Reason::Quarantine)), "{p}");
         }
+    }
+
+    #[test]
+    fn t2_configured_quarantine_root_and_what_holds_it() {
+        let ctx = ctx();
+        let root = policy::quarantine_root(Some(Path::new(r"C:\Windows"))).unwrap();
+        assert_eq!(
+            prot(&ctx, &root.to_string_lossy()),
+            Some(Self_(Reason::Quarantine))
+        );
+        assert_eq!(
+            prot(&ctx, &root.join(r"S-1-5-21\x").to_string_lossy()),
+            Some(Self_(Reason::Quarantine))
+        );
+        let above = root.parent().unwrap();
+        assert!(
+            ctx.path_protections(above)
+                .iter()
+                .any(|p| p == Contains(Reason::Quarantine)),
+            "{above:?}"
+        );
+        // A sibling of the root is not touched by it.
+        let sibling = above.join("ClearCache_QuarantineX");
+        assert!(!ctx
+            .path_protections(&sibling)
+            .iter()
+            .any(|p| matches!(p, Self_(Reason::Quarantine) | Contains(Reason::Quarantine))));
     }
 
     #[test]

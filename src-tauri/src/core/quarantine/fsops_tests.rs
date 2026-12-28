@@ -107,7 +107,8 @@ fn t1_rename_moves_a_folder_and_a_file_keeping_identity() {
     write_file(&fx.path().join(r"src\dir\inner\a.bin"), 100);
     write_file(&fx.path().join(r"src\f.txt"), 10);
     let (_q, c) = container(fx.path());
-    for name in ["dir", "f.txt"] {
+    write_file(&fx.path().join(r"src\a"), 1);
+    for name in ["dir", "f.txt", "a"] {
         let (_chain, h) = item(&fx.path().join("src").join(name));
         let before = info(&h).unwrap().id;
         rename_into(&w(), &h, &c, os(name)).unwrap();

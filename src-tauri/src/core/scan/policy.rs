@@ -7,6 +7,20 @@ use crate::core::paths;
 
 pub const QUARANTINE_DIR: &str = "ClearCache_Quarantine";
 
+/// Debug builds keep the quarantine inside the TestZone (M4 design 1).
+pub const DEBUG_QUARANTINE_ROOT: &str = r"C:\ClearCache_TestZone\ClearCache_Quarantine";
+
+/// The quarantine root of this build (M4 design 1): `<system drive>\ClearCache_Quarantine`,
+/// the drive of the Windows folder; debug builds use [`DEBUG_QUARANTINE_ROOT`]. `None` when the
+/// Windows folder is unknown (release), so nothing can be quarantined.
+pub fn quarantine_root(system_root: Option<&Path>) -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        return Some(PathBuf::from(DEBUG_QUARANTINE_ROOT));
+    }
+    let letter = paths::drive_letter(system_root?)?;
+    Some(PathBuf::from(format!(r"{letter}:\{QUARANTINE_DIR}")))
+}
+
 /// Tags carried by system items and everything below them.
 pub const TAG_SYSTEM: &str = "system";
 pub const TAG_SYSTEM_APPS: &str = "system_apps";
@@ -52,6 +66,9 @@ pub struct PolicyContext {
     /// Root of the scan when it is a whole drive; system mapping applies only then.
     pub drive_root: Option<PathBuf>,
     pub system_root: Option<PathBuf>,
+    /// The configured quarantine root ([`quarantine_root`]): skipped wherever the scan meets it,
+    /// not only by name at a drive root.
+    pub quarantine_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +100,18 @@ impl PolicyContext {
         parent_allow: Option<&[&'static str]>,
     ) -> DirDecision {
         let is = |n: &str| paths::eq_ci(name, n);
+
+        if self
+            .quarantine_root
+            .as_deref()
+            .is_some_and(|q| paths::same_path(path, q))
+        {
+            return DirDecision {
+                policy: DirPolicy::Skip,
+                tag: None,
+                pinned: false,
+            };
+        }
 
         if let Some(allow) = parent_allow {
             // Inside a MeasureChildrenOnly parent: only allowed children are measured.
@@ -190,6 +219,39 @@ mod tests {
         PolicyContext {
             drive_root: Some(PathBuf::from(r"C:\")),
             system_root: Some(PathBuf::from(r"C:\Windows")),
+            quarantine_root: None,
+        }
+    }
+
+    #[test]
+    fn t2_configured_quarantine_root_is_skipped_anywhere() {
+        let ctx = PolicyContext {
+            drive_root: None,
+            system_root: Some(PathBuf::from(r"C:\Windows")),
+            quarantine_root: Some(PathBuf::from(
+                r"C:\ClearCache_TestZone\ClearCache_Quarantine",
+            )),
+        };
+        for p in [
+            r"C:\ClearCache_TestZone\ClearCache_Quarantine",
+            r"c:\clearcache_testzone\clearcache_quarantine",
+        ] {
+            assert_eq!(decide(&ctx, p).policy, DirPolicy::Skip, "{p}");
+        }
+        assert_eq!(
+            decide(&ctx, r"C:\ClearCache_TestZone\Other").policy,
+            DirPolicy::Descend
+        );
+    }
+
+    #[test]
+    fn t2_quarantine_root_of_this_build() {
+        let root = quarantine_root(Some(Path::new(r"D:\WINNT"))).unwrap();
+        if cfg!(debug_assertions) {
+            assert_eq!(root, PathBuf::from(DEBUG_QUARANTINE_ROOT));
+        } else {
+            assert_eq!(root, PathBuf::from(r"D:\ClearCache_Quarantine"));
+            assert_eq!(quarantine_root(None), None);
         }
     }
 
@@ -287,11 +349,13 @@ mod tests {
         let ctx = PolicyContext {
             drive_root: Some(PathBuf::from(r"C:\")),
             system_root: Some(PathBuf::from(r"D:\WINNT")),
+            quarantine_root: None,
         };
         assert_eq!(decide(&ctx, r"C:\Windows").policy, DirPolicy::Descend);
         let d = PolicyContext {
             drive_root: Some(PathBuf::from(r"D:\")),
             system_root: Some(PathBuf::from(r"D:\WINNT")),
+            quarantine_root: None,
         };
         assert!(matches!(
             decide(&d, r"D:\WINNT").policy,
@@ -305,6 +369,7 @@ mod tests {
         let ctx = PolicyContext {
             drive_root: None,
             system_root: Some(PathBuf::from(r"C:\Windows")),
+            quarantine_root: None,
         };
         assert_eq!(
             decide(&ctx, r"C:\Users\me\Program Files").policy,

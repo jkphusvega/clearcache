@@ -193,6 +193,7 @@ impl ScanConfig {
             policy: PolicyContext {
                 drive_root: (t.kind == TargetKind::Drive).then(|| t.root.clone()),
                 system_root: system_root.clone(),
+                quarantine_root: policy::quarantine_root(system_root.as_deref()),
             },
             accounting_roots: default_accounting_roots(system_root.as_deref(), drive),
             user_home: paths::lookup("USERPROFILE"),

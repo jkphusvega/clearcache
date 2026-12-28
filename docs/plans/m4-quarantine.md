@@ -84,11 +84,11 @@ src/lib/quarantine.ts      문장·상태 도우미(테스트 대상)
 - 파일: `%LOCALAPPDATA%\ClearCache\clearcache.db`(셸 알려진 폴더로 얻음). 디버그 빌드는 `clearcache-debug.db`. 사용자별이므로 다른 SID의 항목은 처음부터 보이지 않는다(S4).
 - 테이블(SPEC "데이터 구조"를 넓힘):
   - `schema_version(version)`.
-  - `quarantine(id INTEGER PRIMARY KEY AUTOINCREMENT, original_path, item_name, container_path, is_dir, size_logical, size_exclusive NULL, file_id, volume_serial, moved_at, status, remaining_bytes NULL, note NULL)`. `status`: `moving` / `held` / `restoring` / `purging` / `partial` / `restored` / `deleted` / `missing`. id는 다시 쓰지 않는다(AUTOINCREMENT): 복원·완전 삭제 커맨드가 받는 id가 다른 항목을 가리킬 수 없다.
+  - `quarantine(id INTEGER PRIMARY KEY AUTOINCREMENT, original_path, item_name, day, is_dir, size_logical, size_exclusive NULL, file_id, moved_at, status, remaining_bytes NULL, restore_path NULL, note NULL)`(T2에서 고침, "T2 기록"). `status`: `moving` / `held` / `restoring` / `purging` / `partial` / `restored` / `deleted` / `missing` / `orphan`. id는 다시 쓰지 않는다(AUTOINCREMENT): 복원·완전 삭제 커맨드가 받는 id가 다른 항목을 가리킬 수 없다.
   - `action_log(at, action, path, size_bytes, result, error, detail)`. `action`: `quarantine` / `restore` / `purge` / `refused` / `reconcile`.
   - `receipts(id, at, entry_ids, expected_bytes, measured_bytes, failed_items, free_before, free_after, note)`.
 - **DB를 열거나 쓸 수 없으면 격리·복원·완전 삭제를 모두 거부한다.** 기록 없이 옮기지 않는다. 깨진 DB는 지우지 않고 옆으로 옮긴 뒤(`clearcache.db.broken-<시각>`) 새로 만들고, 매니페스트로 격리 기록을 되살린다.
-- **먼저 기록하고 옮긴다(write-ahead)**: 항목 폴더와 매니페스트 → `status=moving` 행 → rename → 도착 확인 → `held`. 삭제는 `purging` → `deleted` 또는 `partial`. 복원은 `restoring` → `restored`.
+- **먼저 기록하고 옮긴다(write-ahead)**: `status=moving` 행(id를 얻음) → 항목 폴더와 매니페스트 → rename → 도착 확인 → `held`(T2에서 순서를 고침, "T2 기록"). 삭제는 `purging` → `deleted` 또는 `partial`. 복원은 `restoring` → `restored`.
 - **옮긴 뒤 기록 갱신이 실패하면**(디스크 가득 참, DB 잠김; eng 리뷰 A6): 그 작업의 남은 항목을 멈추고, 그 자리에서 맞추기(아래)를 한 번 돌린다. 행은 `moving`으로 남아 다음 시작 때도 맞춰진다. 결과에 "기록을 갱신하지 못해 멈췄습니다"와 옮겨진 항목을 보인다(격리함 화면에서 보임).
 - **시작할 때 맞추기(reconcile)**, 결과는 `action_log`의 `reconcile`:
   - `moving`: 항목 폴더 안에 파일 ID가 같은 항목이 있으면 `held`. 원래 위치에 있으면 행과 빈 항목 폴더를 지운다(옮기기 전에 꺼짐). 둘 다 없으면 `missing`.
@@ -118,7 +118,7 @@ src/lib/quarantine.ts      문장·상태 도우미(테스트 대상)
 7. 알려진 앱 실행 중(S6): 그 행의 규칙에 앱 목록이 있고(규칙 파일의 `apps`, 예: `ollama.exe`) 그 앱이 실행 중이면 "<앱>을 먼저 종료하세요"로 거부. 프로세스 목록을 얻지 못하면 그 행은 "실행 여부를 확인하지 못함"으로 거부(막는 쪽).
 8. Temp 구성원(D10, T5 감사 4): 각 파일을 핸들로 열어(`GetFileInformationByHandle`, 공유 모드 읽기·쓰기·삭제) 마지막 쓰기 시각을 다시 잰다. 기준일 안이면 "최근에 바뀜"으로 건너뛴다.
 9. **핸들로 고정**(1차 감사 4): 항목을 `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, 공유 읽기·쓰기·삭제로 연다. 핸들의 속성에 리파스가 없고, 볼륨 번호와 파일 ID(`FILE_ID_INFO`)가 스캔 때 기록과 같아야 한다(eng 리뷰 D5: 정리 뒤 고를 수 있는 행과 Temp 구성원만 열어 기록한 값). 상위 경로의 구성요소를 위에서부터 핸들로 열어 링크가 아닌지 확인하고, **공유 모드에서 삭제를 빼고 이동이 끝날 때까지 쥐고 있는다**(그동안 상위를 바꿔치기할 수 없음).
-10. 먼저 기록: 날짜 폴더·항목 폴더 만들기(ACL 상속), 매니페스트 `<항목 id>.json`, DB `moving` 행.
+10. 먼저 기록: DB `moving` 행(id), 날짜 폴더·항목 폴더 만들기(ACL 상속), 매니페스트 `<항목 id>.json`("T2 기록").
 11. 이동(eng 리뷰 D3): 항목 핸들에 `NtSetInformationFile(FileRenameInformationEx)`을 건다. `RootDirectory`는 항목 폴더의 핸들, 이름은 원래 이름(구성요소 하나), 덮어쓰기 없음(`ReplaceIfExists` 끔). Win32 `SetFileInformationByHandle`은 문서가 `RootDirectory`를 NULL로 두라고 해서 쓰지 않는다. 복사로 대신하지 않는다(S10).
     - 실패(공유 위반, 접근 거부, 그 밖의 오류): 아무것도 옮겨지지 않았다(S6). "사용 중"은 `STATUS_SHARING_VIOLATION`·`STATUS_ACCESS_DENIED`·`STATUS_LOCK_NOT_GRANTED`일 때만 쓰고, 나머지는 오류 코드와 함께 "옮기지 못함"으로 보인다(eng 리뷰 C2). 빈 항목 폴더와 DB 행을 지우고 "사용 중"(공유 위반·접근 거부) 또는 오류 문장으로 거부를 기록한다. 항목 하나의 실패는 다른 항목을 막지 않는다.
 12. 도착 확인: 항목 폴더 안의 항목을 경로로 다시 열어 파일 ID가 같은지 본다. 다르면 핸들로 되돌리고 거부를 기록한다.
@@ -245,7 +245,7 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 
 - [x] **T0 (P1, ~1일 / ~40분)** — 등록하지 않는 동기화 도구 조사(2차 감사 B2): 네이버 MYBOX, Google Drive(미러), Dropbox, Synology Drive, Syncthing, MEGA. 이 PC에서 설치·등록 여부와 설정 파일 위치를 확인하고, 제품마다 감지 방법(표식 파일, 설정 파일의 폴더 목록, 레지스트리)을 정리해 `SyncRootSource`로 붙인다. 표식 파일은 순회가 보고 `SyncRoot`로 올린다. 테스트: 표식·설정 파일 픽스처, 실패는 그 소스의 실패.
 - [x] **T1 (P1, ~1일 / ~40분)** — `fsops.rs`와 실험: 핸들 열기, `FILE_ID_INFO`, 상위 사슬, 핸들 rename(`RootDirectory`), 핸들 지우기, SDDL ACL, `GetDiskFreeSpaceExW`. 실험 기록(이 문서 "T1 실험 기록"): 공유 모드별 디렉터리 rename, 상위 핸들 공유 모드, 다른 볼륨 rename, POSIX 지우기. 디버그 TestZone 제한을 여기서 건다.
-- [ ] **T2 (P1, ~1일 / ~30분)** — `store.rs`: `rusqlite`, 스키마·버전, 세 테이블, 먼저 기록, 맞추기, 깨진 DB 처리, 매니페스트 되살리기. `guard.rs`의 격리함 부분: 루트·SID 폴더·ACL 확인(S4), 디버그 TestZone 제한. 루트 설정 값을 `policy.rs`·`protect.rs`에 연결.
+- [x] **T2 (P1, ~1일 / ~30분)** — `store.rs`: `rusqlite`, 스키마·버전, 세 테이블, 먼저 기록, 맞추기, 깨진 DB 처리, 매니페스트 되살리기. `guard.rs`의 격리함 부분: 루트·SID 폴더·ACL 확인(S4), 디버그 TestZone 제한. 루트 설정 값을 `policy.rs`·`protect.rs`에 연결.
 - [ ] **T3 (P1, ~1일 / ~40분)** — 스캔 쪽 준비: 정리 뒤 선택할 수 있는 행과 Temp 구성원의 파일 ID 기록(D5, 못 열면 "확인 불가"로 막음, 비용 측정), `repo_inside`(Q3, `git_below`에서; 순회의 기존 `contains_repo`와 다른 값)와 선택의 처리, `get_selection` 세대, `ScanResult::snapshot(id)`(`targets` 옆, 격리 직전 `check_item`의 `ItemSnapshot`을 선택과 같은 정보로 만듦, 범위 점검 2), `Blocked::Quarantined`, 격리 작업 중 새 스캔·체크·묶음 누름·[미리 고른 것 해제] 거부(D6).
 - [ ] **T4 (P1, ~1.5일 / ~50분)** — 격리 흐름(3절): 관문, 항목별 검사 1~13, Temp 구성원, 앱 실행 확인(`mod.rs`, E4), 진행·결과 이벤트, 취소. 테스트 S2·S3·S6·S7·S9·S10·S11, D4·D10·D13, 바꿔치기, 꺼짐 복구, 쌍둥이.
 - [ ] **T5 (P1, ~1일 / ~40분)** — 복원(4절): S12, 충돌 세 가지, `PickLocation`(`IFileOpenDialog`). 테스트 S12, 충돌, 상위 없음.
@@ -309,6 +309,49 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 - `hold_chain`은 열기 전에 경로의 모든 이름을 검사한다(`C:\a\..\b`는 디스크를 건드리지 않고 `BadName`).
 
 **하지 않은 것.** 다른 볼륨으로의 핸들 rename(`STATUS_NOT_SAME_DEVICE` 확인)은 하지 않았다. 다른 볼륨에 쓰려면 TestZone 밖에 써야 해서 규칙에 어긋난다. 이동 전 볼륨 번호 비교(4절 6번, S10 테스트는 비교 함수 주입)와 Q1(다른 드라이브는 선택에서 막음)이 이 경우를 맡는다. `FileRenameInformationEx`가 없는 옛 Windows에서의 대체 경로와 예전 방식 지우기 대체 경로도 이 PC에서는 타지 않아 재지 못했다.
+
+## T2 기록 (2026-12-29)
+
+**만든 것.** `store.rs`(SQLite 기록, 상태 전이, 로그, 영수증, 매니페스트, 맞추기), `guard.rs`의 격리함 폴더(`open_user_folder`, `judge_user_folder`, 날짜 폴더), `fsops.rs`의 도우미(`hold_dir_in`, `create_file_in`, `read_file_in`, `set_protected_dacl`, `tree_bytes`), `policy::quarantine_root`와 `policy.rs`·`protect.rs` 연결. 의존성 `rusqlite 0.44`(`bundled`).
+
+**계획과 달라진 것.**
+- **순서**: 항목 폴더 이름이 DB id이므로 `moving` 행을 **먼저** 써서 id를 얻고, 그다음 항목 폴더와 매니페스트를 만든다(2절 "먼저 기록"과 3절 10번의 순서를 고침). 행만 있고 폴더가 없으면 맞추기가 "옮기기 전에 멈춤"으로 행을 지운다.
+- **스키마**:
+  - `container_path` 대신 `day` 열을 둔다. 항목 폴더는 `<SID 폴더>\<day>\<id>`로 계산하므로 기록이 격리함 밖을 가리킬 수 없다.
+  - `volume_serial` 열은 없다. `file_id`(`<볼륨>:<ID>`)가 볼륨 번호를 품는다.
+  - `restore_path` 열을 더한다. 복원 중 꺼지면 맞추기가 복원 위치를 확인하는 데 쓴다.
+  - 상태 `orphan`("기록 없는 항목": 매니페스트도 없는 항목 폴더, 완전 삭제만 됨)을 더한다.
+  - `action_log.result`는 `ok`·`refused`·`failed`·`partial` 넷이다.
+  - `CHECK` 제약으로 상태·동작 값을 막는다.
+- **이름**: 경로와 이름은 TEXT다. 유니코드가 아닌 이름(짝 없는 서로게이트)은 기록할 수 없으므로 T4가 "이름을 기록할 수 없음"으로 거부한다. 기록 없이 옮기지 않는다는 원칙을 따른다.
+- **깨진 DB**:
+  - 옆으로 옮기는 경우: SQLite가 `NotADatabase`·`DatabaseCorrupt`를 내거나, `quick_check`가 실패하거나, 우리 표가 아닌 표가 있을 때. 남은 저널도 같이 옮긴다.
+  - 거부만 하고 그대로 두는 경우: 잠김, 권한, 입출력 오류, 그리고 더 새 스키마.
+  - 저널 모드는 기본(DELETE)이고 `synchronous=FULL`이다. 커밋한 기록은 이동 전에 디스크에 있다.
+  - SQLite는 열 때 해석할 수 없는 저널을 스스로 지운다(실험으로 확인).
+- **격리함 폴더(S4)**:
+  - 루트는 상속 ACL을 그대로 쓰고, SID 폴더에는 보호 DACL을 건다.
+  - 비교는 `P` 플래그와 두 ACE로 한다(순서와 `AI`는 무관). 소유자가 다르면 모두 거부하고, DACL만 다르면 다시 걸고 다시 확인한다.
+  - 볼륨 루트부터 SID 폴더까지 모든 폴더를 삭제 공유 없이 쥔다. 링크가 하나라도 있으면 거부한다.
+  - 날짜 폴더 이름은 `YYYY-MM-DD`만 받는다.
+  - 디버그 빌드는 루트가 TestZone 밖이면 아무것도 만들기 전에 거부한다.
+- **루트 연결**:
+  - `policy::quarantine_root`: 디버그는 `C:\ClearCache_TestZone\ClearCache_Quarantine`, 릴리스는 Windows 폴더가 있는 드라이브의 `\ClearCache_Quarantine`.
+  - 순회는 이 경로를 어디서 만나든 건너뛴다.
+  - `protect`는 루트 안을 `Self_(Quarantine)`로, 루트를 품은 폴더를 `Contains(Quarantine)`로 막는다. 드라이브 루트는 기존 `DriveRoot` 이유로 막는다.
+  - 이름 비교는 그대로 둔다.
+- **맞추기**: 확인하지 못한 항목은 바꾸지 않고 `action_log`에 `failed`로 남긴다. 항목 폴더를 쥔 채 지우지 않는다(쥐고 있으면 삭제가 막힘). 두 번 돌려도 더 바뀌는 것이 없다.
+- **T1 버그 수정**: 한 글자 이름의 이동이 `0xC0000004`(길이 불일치)로 실패했다. rename 버퍼를 구조체 크기보다 작게 만들지 않도록 고쳤고, T1 테스트에 한 글자 이름을 더했다.
+
+**테스트**:
+- DB 파일: 새로 만듦·다시 열기, 더 새 스키마, 깨진 파일, 다른 표, 잠긴 파일.
+- 기록: id 다시 쓰지 않음, 상태 전이 거부, 로그·영수증.
+- 매니페스트: 다시 쓰지 않음, id 불일치.
+- 맞추기: 이동의 각 단계(폴더 전·rename 전·rename 뒤), 어디에도 없음, 복원 전·후, 완전 삭제 일부·전부, 보관 중 사라짐, DB 잃음→매니페스트로 되살림, 매니페스트 없음→기록 없는 항목, 두 번 돌리기.
+- S4: 판정 표, SID·보호 DACL, DACL 다시 걸기, 링크 세 곳, TestZone 밖, 날짜 폴더.
+- 루트 연결: 순회 건너뜀, 보호 판정.
+
+테스트 픽스처는 DB와 쥔 핸들을 먼저 닫아야 지워진다. 처음에는 순서가 틀려 44개가 남았고, 고친 뒤 `scan-tests`가 비는 것을 확인했다.
 
 ## Eng 리뷰 (2026-12-28)
 

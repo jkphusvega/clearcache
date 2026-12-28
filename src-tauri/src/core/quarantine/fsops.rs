@@ -20,7 +20,7 @@ use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{
     FileRenameInformation, FileRenameInformationEx, NtCreateFile, NtSetInformationFile,
@@ -36,25 +36,26 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SECURITY_DESCRIPTOR,
+    GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR,
 };
 use windows::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
     FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileStandardInfo,
-    GetDiskFreeSpaceExW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    SetFileInformationByHandle, DELETE, FILE_ACCESS_RIGHTS, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAGS_AND_ATTRIBUTES, FILE_FULL_DIR_INFO,
-    FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
-    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS,
+    FlushFileBuffers, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    ReadFile, SetFileInformationByHandle, WriteFile, DELETE, FILE_ACCESS_RIGHTS, FILE_ADD_FILE,
+    FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -455,6 +456,142 @@ pub fn open_in(parent: &Handle, name: &OsStr, access: Access) -> Result<Handle, 
     )
 }
 
+/// Opens the folder `name` inside `parent` to list it, held like a chain folder (no delete
+/// sharing) and checked not to be a link.
+pub fn hold_dir_in(parent: &Handle, name: &OsStr) -> Result<Handle, FsError> {
+    let wide = component(name)?;
+    let h = nt_open(
+        Some(parent),
+        &wide,
+        FILE_READ_ATTRIBUTES | FILE_TRAVERSE | FILE_LIST_DIRECTORY | READ_CONTROL,
+        SHARE_NO_DELETE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+        None,
+    )?;
+    if info(&h)?.is_reparse() {
+        return Err(FsError::Reparse(PathBuf::from(name)));
+    }
+    Ok(h)
+}
+
+// ----- small files (manifests) -----
+
+/// Creates the file `name` inside `parent` with `bytes`, failing if the name exists, and
+/// flushes it to disk before returning (a manifest is written before the move it describes).
+pub fn create_file_in(
+    w: &DiskWrite,
+    parent: &Handle,
+    name: &OsStr,
+    bytes: &[u8],
+) -> Result<(), FsError> {
+    permit(w, parent)?;
+    let wide = component(name)?;
+    let h = nt_open(
+        Some(parent),
+        &wide,
+        FILE_WRITE_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        None,
+    )?;
+    let mut done = 0usize;
+    while done < bytes.len() {
+        let mut n = 0u32;
+        unsafe { WriteFile(h.0, Some(&bytes[done..]), Some(&mut n), None) }
+            .map_err(|e| FsError::from_win32(&e))?;
+        if n == 0 {
+            return Err(FsError::Other("WriteFile wrote nothing".into()));
+        }
+        done += n as usize;
+    }
+    unsafe { FlushFileBuffers(h.0) }.map_err(|e| FsError::from_win32(&e))
+}
+
+/// Reads the plain file `name` inside `parent`, refusing links and anything over `max` bytes.
+pub fn read_file_in(parent: &Handle, name: &OsStr, max: u64) -> Result<Vec<u8>, FsError> {
+    let wide = component(name)?;
+    let h = nt_open(
+        Some(parent),
+        &wide,
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE,
+        None,
+    )?;
+    let i = info(&h)?;
+    if i.is_reparse() {
+        return Err(FsError::Reparse(PathBuf::from(name)));
+    }
+    if i.size > max {
+        return Err(FsError::Other(format!("{} bytes, over {max}", i.size)));
+    }
+    let mut out = vec![0u8; i.size as usize];
+    let mut done = 0usize;
+    while done < out.len() {
+        let mut n = 0u32;
+        unsafe { ReadFile(h.0, Some(&mut out[done..]), Some(&mut n), None) }
+            .map_err(|e| FsError::from_win32(&e))?;
+        if n == 0 {
+            break;
+        }
+        done += n as usize;
+    }
+    out.truncate(done);
+    Ok(out)
+}
+
+// ----- security -----
+
+/// Puts the DACL of `sd` on the folder `name` inside `parent` as a protected DACL (inheritance
+/// cut) and passes it on to what is inside, for repairing the user's quarantine folder (S4).
+pub fn set_protected_dacl(
+    w: &DiskWrite,
+    parent: &Handle,
+    name: &OsStr,
+    sd: &SecurityDescriptor,
+) -> Result<(), FsError> {
+    let wide = component(name)?;
+    let h = nt_open(
+        Some(parent),
+        &wide,
+        FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC,
+        SHARE_ALL,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+        None,
+    )?;
+    if info(&h)?.is_reparse() {
+        return Err(FsError::Reparse(PathBuf::from(name)));
+    }
+    permit(w, &h)?;
+    let mut present = BOOL::default();
+    let mut defaulted = BOOL::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) }
+        .map_err(|e| FsError::Other(e.message()))?;
+    if !present.as_bool() || dacl.is_null() {
+        return Err(FsError::Other("SDDL has no DACL".into()));
+    }
+    let rc = unsafe {
+        SetSecurityInfo(
+            h.0,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl),
+            None,
+        )
+    };
+    if rc.is_err() {
+        return Err(FsError::Other(format!("SetSecurityInfo {}", rc.0)));
+    }
+    Ok(())
+}
+
 // ----- moving -----
 
 /// Moves the object behind `item` into `dest_dir` under `name`, never replacing (S10: a rename
@@ -472,7 +609,11 @@ pub fn rename_into(
         windows::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION,
         FileName
     );
-    let len = header + wide.len() * 2;
+    // Never shorter than the structure itself: a one-letter name would otherwise fail with
+    // STATUS_INFO_LENGTH_MISMATCH.
+    let len = (header + wide.len() * 2).max(size_of::<
+        windows::Wdk::Storage::FileSystem::FILE_RENAME_INFORMATION,
+    >());
     let mut buf = vec![0u64; len.div_ceil(8)];
     unsafe {
         let p = buf.as_mut_ptr() as *mut u8;
@@ -901,6 +1042,44 @@ pub fn remove_empty_dir(w: &DiskWrite, parent: &Handle, name: &OsStr) -> Result<
         return Err(FsError::NotEmpty);
     }
     delete_handle(&h)
+}
+
+/// What is left inside the folder behind `dir` (opened to list): the sizes of the files from
+/// their listing, and how many folders could not be opened or listed. Links are not entered.
+pub fn tree_bytes(dir: &Handle) -> Result<(u64, u64), FsError> {
+    struct Level {
+        handle: Option<Handle>,
+        todo: Vec<DirEntry>,
+    }
+    let mut bytes = 0u64;
+    let mut unreadable = 0u64;
+    let mut stack = vec![Level {
+        handle: None,
+        todo: list(dir)?,
+    }];
+    while let Some(level) = stack.last_mut() {
+        let Some(entry) = level.todo.pop() else {
+            stack.pop();
+            continue;
+        };
+        if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            continue;
+        }
+        if !entry.is_dir() {
+            bytes += entry.size;
+            continue;
+        }
+        let parent = level.handle.as_ref().unwrap_or(dir);
+        let opened = hold_dir_in(parent, &entry.name).and_then(|h| Ok((list(&h)?, h)));
+        match opened {
+            Ok((todo, h)) => stack.push(Level {
+                handle: Some(h),
+                todo,
+            }),
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok((bytes, unreadable))
 }
 
 // ----- space -----

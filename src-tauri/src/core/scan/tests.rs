@@ -19,6 +19,7 @@ fn cfg(root: &Path) -> ScanConfig {
         policy: PolicyContext {
             drive_root: None,
             system_root: None,
+            quarantine_root: None,
         },
         accounting_roots: vec![],
         // A user folder outside every fixture: without one, accounting fails closed.
@@ -257,6 +258,7 @@ fn scan_system_mapping_on_fake_drive_root() {
     c.policy = PolicyContext {
         drive_root: Some(root.to_path_buf()),
         system_root: Some(win.clone()),
+        quarantine_root: None,
     };
     let (r, _) = walk_only(&c);
 
@@ -823,6 +825,7 @@ pub(crate) mod t4 {
             policy: PolicyContext {
                 drive_root: None,
                 system_root: None,
+                quarantine_root: None,
             },
             rules: Some(matcher.clone()),
             protect: Some(Arc::new(ctx)),
