@@ -7,7 +7,7 @@ use crate::core::accounting::Win32Opener;
 use crate::core::scan::progress::Progress;
 use crate::core::scan::syncroots::{SyncRootDetection, SyncRootSource};
 use crate::core::scan::tests::t4::env_for;
-use crate::core::scan::{walk_phase, ScanConfig};
+use crate::core::scan::walk_phase;
 use crate::core::selection::{toggle_select, RowState, StartOptions};
 use crate::core::testzone::{fixture, junction, odd_dir, offline, write_file};
 use std::os::windows::fs::OpenOptionsExt;
@@ -15,36 +15,48 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 
-const NPM: &str = r"AppData\Local\npm-cache";
-const TEMP: &str = r"AppData\Local\Temp";
-const OLLAMA: &str = r".ollama\models";
+pub(super) const NPM: &str = r"AppData\Local\npm-cache";
+pub(super) const TEMP: &str = r"AppData\Local\Temp";
+pub(super) const OLLAMA: &str = r".ollama\models";
 
-fn w() -> DiskWrite {
+pub(super) fn w() -> DiskWrite {
     guard::begin().expect("tests run unelevated")
 }
 
 /// Fields drop in order: the fixture goes last.
-struct Fx {
-    session: Arc<ScanSession>,
-    gen: u64,
-    result: ScanResult,
-    home: PathBuf,
-    env: Env,
-    dir: TempDir,
+pub(super) struct Fx {
+    pub(super) session: Arc<ScanSession>,
+    pub(super) gen: u64,
+    pub(super) result: ScanResult,
+    pub(super) home: PathBuf,
+    pub(super) env: Env,
+    pub(super) dir: TempDir,
 }
 
 /// A fake user folder `home` (also the scan root) with `build` run on it, scanned with the
 /// built-in rules (threshold 1 byte: every folder is a row) and its selection started.
-fn scan(build: impl FnOnce(&Path)) -> Fx {
+pub(super) fn scan(build: impl FnOnce(&Path)) -> Fx {
     scan_with(build, false)
 }
 
-fn scan_with(build: impl FnOnce(&Path), paused: bool) -> Fx {
+pub(super) fn scan_with(build: impl FnOnce(&Path), paused: bool) -> Fx {
     let dir = fixture();
     let home = dir.path().join("home");
+    scan_home(dir, home.clone(), home, build, paused)
+}
+
+/// `scan_with` on the user folder `home` inside `dir` (made if missing), scanned from
+/// `root`: the same folder in any form Windows accepts (an 8.3 name, S12).
+pub(super) fn scan_home(
+    dir: TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    build: impl FnOnce(&Path),
+    paused: bool,
+) -> Fx {
     fs::create_dir_all(&home).unwrap();
     build(&home);
-    let c = config(&home);
+    let c = crate::core::scan::tests::t5::rules_cfg(&root, &home, 1);
     let sync = SyncRootDetection::with_roots(Vec::new());
     let session = Arc::new(ScanSession::default());
     let guard = session.try_begin(None).unwrap();
@@ -68,17 +80,18 @@ fn scan_with(build: impl FnOnce(&Path), paused: bool) -> Fx {
         session,
         gen,
         result: r,
-        home,
+        home: root,
         env,
         dir,
     }
 }
 
-fn config(home: &Path) -> ScanConfig {
-    crate::core::scan::tests::t5::rules_cfg(home, home, 1)
-}
-
-fn test_env(dir: &Path, home: &Path, rules: Option<Arc<RuleMatcher>>, sync: Vec<PathBuf>) -> Env {
+pub(super) fn test_env(
+    dir: &Path,
+    home: &Path,
+    rules: Option<Arc<RuleMatcher>>,
+    sync: Vec<PathBuf>,
+) -> Env {
     let home = home.to_path_buf();
     Env {
         root: dir.join("q"),
@@ -94,11 +107,11 @@ fn test_env(dir: &Path, home: &Path, rules: Option<Arc<RuleMatcher>>, sync: Vec<
 }
 
 impl Fx {
-    fn path(&self, rel: &str) -> PathBuf {
+    pub(super) fn path(&self, rel: &str) -> PathBuf {
         self.home.join(rel)
     }
 
-    fn id(&self, rel: &str) -> u32 {
+    pub(super) fn id(&self, rel: &str) -> u32 {
         let p = self.path(rel);
         self.result
             .nodes
@@ -109,7 +122,7 @@ impl Fx {
     }
 
     /// The Temp folder's virtual row ("오래된 임시 파일").
-    fn temp_row(&self) -> u32 {
+    pub(super) fn temp_row(&self) -> u32 {
         let temp = self.id(TEMP);
         self.result
             .nodes
@@ -120,7 +133,7 @@ impl Fx {
     }
 
     /// Checks the rows and waits until each is selected (its bytes counted).
-    fn select(&self, ids: &[u32]) {
+    pub(super) fn select(&self, ids: &[u32]) {
         for id in ids {
             toggle_select(&self.session, self.gen, *id).expect("selectable");
         }
@@ -141,7 +154,7 @@ impl Fx {
     }
 
     /// The request the screen would send for its current view.
-    fn request(&self) -> Request {
+    pub(super) fn request(&self) -> Request {
         let v = selection::view(&self.session).unwrap();
         Request {
             generation: self.gen,
@@ -155,11 +168,11 @@ impl Fx {
         }
     }
 
-    fn run(&self) -> Result<Report, Refused> {
+    pub(super) fn run(&self) -> Result<Report, Refused> {
         self.run_req(&self.request())
     }
 
-    fn run_req(&self, req: &Request) -> Result<Report, Refused> {
+    pub(super) fn run_req(&self, req: &Request) -> Result<Report, Refused> {
         quarantine(
             &self.session,
             &self.env,
@@ -170,22 +183,22 @@ impl Fx {
     }
 
     /// Selects the rows and runs the job.
-    fn quarantine(&self, rels: &[&str]) -> Report {
+    pub(super) fn quarantine(&self, rels: &[&str]) -> Report {
         let ids: Vec<u32> = rels.iter().map(|r| self.id(r)).collect();
         self.select(&ids);
         self.run().expect("not refused")
     }
 
-    fn store(&self) -> Store {
+    pub(super) fn store(&self) -> Store {
         Store::open(&self.env.db).unwrap().store
     }
 
-    fn folder(&self) -> UserFolder {
+    pub(super) fn folder(&self) -> UserFolder {
         guard::open_user_folder(&w(), &self.env.root).unwrap()
     }
 
     /// Where entry `id` sits in the quarantine folder.
-    fn inside(&self, e: &store::Entry) -> PathBuf {
+    pub(super) fn inside(&self, e: &store::Entry) -> PathBuf {
         self.folder()
             .path()
             .join(&e.item.day)
@@ -193,19 +206,19 @@ impl Fx {
             .join(&e.item.item_name)
     }
 
-    fn logs(&self) -> Vec<store::LoggedAction> {
+    pub(super) fn logs(&self) -> Vec<store::LoggedAction> {
         self.store().logs().unwrap()
     }
 }
 
-fn only_skip(r: &Report) -> Skip {
+pub(super) fn only_skip(r: &Report) -> Skip {
     assert_eq!(r.moved(), 0, "{:?}", r.items);
     let s = r.skipped();
     assert_eq!(s.len(), 1, "{:?}", r.items);
     s[0].1.clone()
 }
 
-fn npm(home: &Path) {
+pub(super) fn npm(home: &Path) {
     write_file(&home.join(NPM).join(r"_cacache\a.bin"), 300);
     write_file(&home.join(NPM).join("b.bin"), 200);
 }

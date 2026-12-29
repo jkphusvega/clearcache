@@ -5,6 +5,7 @@
 //! - `fsops`: the handle-based operations that change the disk; each takes a
 //!   `guard::DiskWrite`.
 //! - `store`: the records (SQLite), manifests and reconcile.
+//! - `restore`: an entry back to its place, beside what is there, or to a picked folder.
 //! - This file: the quarantine job (design 3). A gate for the whole job; then each item is
 //!   checked against the disk as it is now, right before it moves, and recorded first:
 //!
@@ -24,6 +25,7 @@
 
 pub mod fsops;
 pub mod guard;
+pub mod restore;
 pub mod store;
 
 use serde::Serialize;
