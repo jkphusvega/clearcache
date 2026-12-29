@@ -343,8 +343,10 @@ fn t1_delete_tree_counts_what_it_could_not_remove_and_goes_on() {
     let shared = hold(&item.join("shared.bin"), R | W | D);
     let parent = hold_chain(fx.path()).unwrap();
     let r = delete_tree(&w(), parent.dir(), os("item"), &mut |_| {}).unwrap();
-    // held.bin cannot be opened for delete; `locked` and `item` stay non-empty.
-    assert_eq!(r.failed, 3, "{r:?}");
+    // held.bin cannot be opened for delete; `locked` and `item` stay non-empty, which is
+    // not counted again (the receipt counts what could not be removed).
+    assert_eq!(r.failed, 1, "{r:?}");
+    assert_eq!(r.errors.len(), 1);
     assert_eq!(r.remaining_bytes, 1000);
     assert_eq!(
         r.deleted, 3,

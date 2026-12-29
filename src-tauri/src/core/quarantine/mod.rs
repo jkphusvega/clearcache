@@ -6,6 +6,7 @@
 //!   `guard::DiskWrite`.
 //! - `store`: the records (SQLite), manifests and reconcile.
 //! - `restore`: an entry back to its place, beside what is there, or to a picked folder.
+//! - `purge`: entries deleted for good by handle, and the receipt.
 //! - This file: the quarantine job (design 3). A gate for the whole job; then each item is
 //!   checked against the disk as it is now, right before it moves, and recorded first:
 //!
@@ -25,6 +26,7 @@
 
 pub mod fsops;
 pub mod guard;
+pub mod purge;
 pub mod restore;
 pub mod store;
 
@@ -68,6 +70,9 @@ pub enum Point {
     BeforeRename,
     /// Moved; the record still says `moving`.
     AfterRename,
+    /// A purge removed one more entry of an item (the path is its item folder). `Crash` is
+    /// not used here: a purge cannot stop halfway through a folder.
+    Deleting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

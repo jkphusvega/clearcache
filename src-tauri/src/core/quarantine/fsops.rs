@@ -992,7 +992,8 @@ fn open_for_delete(
 pub struct DeleteReport {
     /// Files, links and folders removed.
     pub deleted: u64,
-    /// Entries that could not be opened, listed or removed.
+    /// Entries that could not be opened, listed or removed. A folder that stays only because
+    /// something inside it stayed is not counted again: this is the receipt's failure count.
     pub failed: u64,
     /// Sizes of the files that remain, from their listing.
     pub remaining_bytes: u64,
@@ -1021,6 +1022,15 @@ struct Frame {
     handle: Handle,
     rel: PathBuf,
     todo: Vec<DirEntry>,
+    /// Something inside stayed, so this folder will too.
+    kept_inside: bool,
+}
+
+/// Marks the folder on top of `stack` as keeping something.
+fn keep(stack: &mut [Frame]) {
+    if let Some(f) = stack.last_mut() {
+        f.kept_inside = true;
+    }
 }
 
 /// Deletes `name` inside `parent` and everything below it, post-order, every entry opened
@@ -1047,6 +1057,7 @@ pub fn delete_tree(
                 handle: h,
                 rel: top_rel,
                 todo,
+                kept_inside: false,
             }),
             Err(e) => report.fail(top_rel, 0, e),
         },
@@ -1066,7 +1077,12 @@ pub fn delete_tree(
                     report.deleted += 1;
                     progress(report.deleted);
                 }
-                Err(e) => report.fail(frame.rel, 0, e),
+                Err(e) => {
+                    if !frame.kept_inside {
+                        report.fail(frame.rel, 0, e);
+                    }
+                    keep(&mut stack);
+                }
             }
             continue;
         };
@@ -1076,6 +1092,7 @@ pub fn delete_tree(
             Ok(x) => x,
             Err(e) => {
                 report.fail(rel, bytes, e);
+                keep(&mut stack);
                 continue;
             }
         };
@@ -1085,8 +1102,12 @@ pub fn delete_tree(
                     handle: h,
                     rel,
                     todo,
+                    kept_inside: false,
                 }),
-                Err(e) => report.fail(rel, 0, e),
+                Err(e) => {
+                    report.fail(rel, 0, e);
+                    keep(&mut stack);
+                }
             }
             continue;
         }
@@ -1095,7 +1116,10 @@ pub fn delete_tree(
                 report.deleted += 1;
                 progress(report.deleted);
             }
-            Err(e) => report.fail(rel, i.size, e),
+            Err(e) => {
+                report.fail(rel, i.size, e);
+                keep(&mut stack);
+            }
         }
     }
     Ok(report)

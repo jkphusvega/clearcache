@@ -261,7 +261,7 @@ pub struct LoggedAction {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Receipt {
     pub id: i64,
     pub at: i64,
@@ -898,19 +898,22 @@ fn look_at(path: &str, file_id: &str) -> Found {
     }
 }
 
-/// The day folder and item folder of `e`, when they exist.
-fn container(folder: &UserFolder, e: &Entry) -> Result<Option<(Handle, Handle)>, FsError> {
+/// The day folder and item folder of `e`, each when it exists. The day folder alone still
+/// lets the manifest of an item folder that is gone be removed.
+type Places = (Option<Handle>, Option<Handle>);
+
+fn container(folder: &UserFolder, e: &Entry) -> Result<Places, FsError> {
     if !guard::is_day(&e.item.day) {
-        return Ok(None);
+        return Ok((None, None));
     }
     let day = match fsops::hold_dir_in(folder.dir(), OsStr::new(&e.item.day)) {
         Ok(h) => h,
-        Err(FsError::NotFound) => return Ok(None),
+        Err(FsError::NotFound) => return Ok((None, None)),
         Err(err) => return Err(err),
     };
     match fsops::hold_dir_in(&day, &e.folder_name()) {
-        Ok(c) => Ok(Some((day, c))),
-        Err(FsError::NotFound) => Ok(None),
+        Ok(c) => Ok((Some(day), Some(c))),
+        Err(FsError::NotFound) => Ok((Some(day), None)),
         Err(err) => Err(err),
     }
 }
@@ -1031,8 +1034,7 @@ pub fn reconcile(
         let (day_dir, inside) = match e.status {
             Status::Restored | Status::Deleted | Status::Missing => continue,
             _ => match container(folder, &e) {
-                Ok(Some((d, c))) => (Some(d), Some(c)),
-                Ok(None) => (None, None),
+                Ok(places) => places,
                 Err(err) => {
                     note(
                         store,
