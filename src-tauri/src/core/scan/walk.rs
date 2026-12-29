@@ -228,7 +228,7 @@ pub fn walk(
     })
 }
 
-fn ext_of(name: &str) -> String {
+pub(crate) fn ext_of(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.len() <= 16 => {
             format!(".{}", ext.to_lowercase())

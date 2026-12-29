@@ -313,6 +313,10 @@ fn i(v: u64) -> i64 {
 
 pub struct Store {
     conn: Connection,
+    /// Tests: this many next `transition` calls fail as an unwritable database would (eng
+    /// review A6).
+    #[cfg(test)]
+    pub(crate) fail_transitions: std::cell::Cell<u32>,
 }
 
 /// An open store, and where a broken file was moved if it had to be.
@@ -399,7 +403,11 @@ impl Store {
             .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
             .map_err(classify)?;
         match versions.as_slice() {
-            [SCHEMA_VERSION] => Ok(Store { conn }),
+            [SCHEMA_VERSION] => Ok(Store {
+                conn,
+                #[cfg(test)]
+                fail_transitions: Default::default(),
+            }),
             [v] if *v > SCHEMA_VERSION => Err(OpenError::Fail(StoreError::Newer(*v))),
             other => Err(OpenError::Broken(format!("스키마 버전: {other:?}"))),
         }
@@ -464,6 +472,11 @@ impl Store {
         remaining: Option<u64>,
         note: Option<&str>,
     ) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if self.fail_transitions.get() > 0 {
+            self.fail_transitions.set(self.fail_transitions.get() - 1);
+            return Err(StoreError::Unavailable("시험용 쓰기 실패".into()));
+        }
         let current = self.status(id)?;
         if !current.is_some_and(|s| from.contains(&s)) {
             return Err(StoreError::State {

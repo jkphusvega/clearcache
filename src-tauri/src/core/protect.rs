@@ -885,6 +885,39 @@ pub fn check_item(
     snap: &ItemSnapshot,
     stops: &dyn StopFolders,
 ) -> Result<(), Refusal> {
+    check_item_facts(ctx, path, snap, stops, snap.below_stop_folder).map(|_| ())
+}
+
+/// What the walk would have found below a folder, gathered while `check_item` lists it, so
+/// quarantine can judge the folder again without a second pass (M4 T4, S3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubtreeFacts {
+    /// The item holds `.git`; not looked for when it is a stopping rule folder or lies below
+    /// one, as the walk does not (`TreeNode::repo_root`).
+    pub repo_root: bool,
+    /// A folder below holds `.git`, outside stopping rule folders (`contains_repo`).
+    pub contains_repo: bool,
+    /// `.git` at the item or anywhere below, stopping rule folders included (Q3, `git_at`).
+    pub git_inside: bool,
+    /// Bytes of `walk::MAIL_EXTS` files below (the "큰 개인 파일" pin).
+    pub mail_bytes: u64,
+    /// Bytes of every file below (links and cloud files hold none here), measured now.
+    pub bytes: u64,
+    /// FILETIME of the latest creation or write of anything below (D10); the item's own entry
+    /// is not included.
+    pub latest_touch: u64,
+}
+
+/// `check_item`, returning what it found below a folder (default for a file). `stopped`: the
+/// item is a stopping rule folder or lies below one, so a `.git` there is not a repository
+/// for the verdict (as in the walk).
+pub fn check_item_facts(
+    ctx: &ProtectContext,
+    path: &Path,
+    snap: &ItemSnapshot,
+    stops: &dyn StopFolders,
+    stopped: bool,
+) -> Result<SubtreeFacts, Refusal> {
     let refuse = |p| Err(Refusal::Protected { protection: p });
     if let Some(p) = snap.protection.primary() {
         return refuse(p);
@@ -930,7 +963,7 @@ pub fn check_item(
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return match file_protection(&name) {
                 Some(r) => refuse(Protection::Self_(r)),
-                None => Ok(()),
+                None => Ok(SubtreeFacts::default()),
             };
         }
         EntryKind::Dir => {}
@@ -938,7 +971,7 @@ pub fn check_item(
     if attrs::is_cloud_only(meta.file_attributes()) {
         return refuse(Protection::Self_(Reason::CloudFile));
     }
-    check_subtree(ctx, path, snap.below_stop_folder, stops)
+    check_subtree(ctx, path, snap.below_stop_folder, stopped, stops)
 }
 
 /// One folder on the work list: whether rule matching has ended above it (a rule folder or an
@@ -948,28 +981,48 @@ struct Pending {
     dir: PathBuf,
     no_rules: bool,
     bounded: bool,
+    /// At or below a stopping rule folder: a `.git` here is no repository (`SubtreeFacts`).
+    stopped: bool,
+}
+
+/// One entry of a listed folder.
+struct Listed {
+    name: std::ffi::OsString,
+    text: String,
+    kind: EntryKind,
+    attributes: u32,
+    len: u64,
+    touch: u64,
 }
 
 fn check_subtree(
     ctx: &ProtectContext,
     root: &Path,
     below_stop: bool,
+    root_stopped: bool,
     stops: &dyn StopFolders,
-) -> Result<(), Refusal> {
+) -> Result<SubtreeFacts, Refusal> {
     let refuse = |p: Protections| match p.primary() {
         Some(protection) => Err(Refusal::Protected { protection }),
         None => Ok(()),
     };
-    let found = |r: Reason| refuse(Protection::Contains(r).into());
+    let found = |r: Reason| {
+        Err::<SubtreeFacts, _>(Refusal::Protected {
+            protection: Protection::Contains(r),
+        })
+    };
+    let mut facts = SubtreeFacts::default();
     let mut stack = vec![Pending {
         dir: root.to_path_buf(),
         no_rules: below_stop,
         bounded: false,
+        stopped: root_stopped,
     }];
     while let Some(Pending {
         dir,
         no_rules,
         bounded,
+        stopped,
     }) = stack.pop()
     {
         let entries = match fs::read_dir(paths::verbatim(&dir)) {
@@ -988,26 +1041,47 @@ fn check_subtree(
             let Ok(meta) = entry.metadata() else {
                 return found(Reason::Unreadable);
             };
-            let kind = attrs::classify(meta.file_attributes(), meta.file_type().is_symlink());
             let name = entry.file_name();
-            let text = name.to_string_lossy().into_owned();
-            listed.push((name, text, kind, meta.file_attributes()));
+            listed.push(Listed {
+                text: name.to_string_lossy().into_owned(),
+                name,
+                kind: attrs::classify(meta.file_attributes(), meta.file_type().is_symlink()),
+                attributes: meta.file_attributes(),
+                len: meta.len(),
+                touch: meta.creation_time().max(meta.last_write_time()),
+            });
         }
         // `when` looks at files only: a folder named `package.json` proves nothing.
         let files: Vec<String> = listed
             .iter()
-            .filter(|(_, _, kind, _)| matches!(kind, EntryKind::File | EntryKind::CloudOnly))
-            .map(|(_, text, _, _)| text.clone())
+            .filter(|x| matches!(x.kind, EntryKind::File | EntryKind::CloudOnly))
+            .map(|x| x.text.clone())
             .collect();
         let no_rules_below = no_rules || stops.install_root(&files);
         // A marker in this folder makes it a sync root (M4 T0); at the top it is the item itself.
-        if listed
-            .iter()
-            .any(|(_, text, _, _)| syncroots::is_marker(text))
-        {
+        if listed.iter().any(|x| syncroots::is_marker(&x.text)) {
             return found(Reason::SyncRoot);
         }
-        for (name, text, kind, attributes) in &listed {
+        // As the walk: any entry named `.git` (a worktree has a file), links included.
+        if listed.iter().any(|x| paths::eq_ci(&x.text, ".git")) {
+            facts.git_inside = true;
+            if !stopped {
+                if dir == root {
+                    facts.repo_root = true;
+                } else {
+                    facts.contains_repo = true;
+                }
+            }
+        }
+        for Listed {
+            name,
+            text,
+            kind,
+            attributes,
+            len,
+            touch,
+        } in &listed
+        {
             match kind {
                 EntryKind::Link => {} // removed as a link, never followed (S1)
                 EntryKind::CloudOnly => return found(Reason::CloudFile),
@@ -1017,11 +1091,18 @@ fn check_subtree(
                             return found(r);
                         }
                     }
+                    facts.latest_touch = facts.latest_touch.max(*touch);
+                    facts.bytes += len;
+                    let ext = crate::core::scan::walk::ext_of(text);
+                    if crate::core::scan::walk::MAIL_EXTS.contains(&ext.as_str()) {
+                        facts.mail_bytes += len;
+                    }
                 }
                 EntryKind::Dir => {
                     if attrs::is_cloud_only(*attributes) {
                         return found(Reason::CloudFile);
                     }
+                    facts.latest_touch = facts.latest_touch.max(*touch);
                     let child = dir.join(name);
                     let lifted = ctx.path_protections(&child).lifted(false);
                     refuse(if bounded { lifted.unbounded() } else { lifted })?;
@@ -1032,12 +1113,13 @@ fn check_subtree(
                         dir: child,
                         no_rules: no_rules_below || here.is_some(),
                         bounded: bounded || here == Some(Stop::Bounded),
+                        stopped: stopped || here.is_some(),
                     });
                 }
             }
         }
     }
-    Ok(())
+    Ok(facts)
 }
 
 #[cfg(test)]

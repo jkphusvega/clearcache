@@ -237,6 +237,22 @@ pub fn info(h: &Handle) -> Result<Info, FsError> {
     })
 }
 
+/// FILETIME of the later of the object's creation and last write (D10: a Temp member's age,
+/// as the walk measures it).
+pub fn touch(h: &Handle) -> Result<u64, FsError> {
+    let mut basic = FILE_BASIC_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            h.0,
+            FileBasicInfo,
+            &mut basic as *mut _ as *mut c_void,
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .map_err(|e| FsError::from_win32(&e))?;
+    Ok(basic.CreationTime.max(basic.LastWriteTime).max(0) as u64)
+}
+
 /// Where the handle's object is now (`C:\…`), links resolved.
 pub fn final_path(h: &Handle) -> Result<PathBuf, FsError> {
     let mut buf = vec![0u16; 512];
@@ -250,12 +266,23 @@ pub fn final_path(h: &Handle) -> Result<PathBuf, FsError> {
         }
         buf.resize(n + 1, 0);
     };
-    let s = OsString::from_wide(&buf[..n]);
-    let p = PathBuf::from(s);
-    Ok(match p.strip_prefix(r"\\?\") {
-        Ok(rest) => rest.to_path_buf(),
-        Err(_) => p,
-    })
+    Ok(PathBuf::from(plain_wide(&buf[..n])))
+}
+
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\s\x` → `\\s\x`. Done on the text: `Path::strip_prefix` works
+/// on components, and `\\?\C:` is a single prefix component, so it never matched (T4).
+fn plain_wide(w: &[u16]) -> OsString {
+    let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let verbatim: Vec<u16> = r"\\?\".encode_utf16().collect();
+    if w.starts_with(&unc) {
+        let mut out: Vec<u16> = r"\\".encode_utf16().collect();
+        out.extend_from_slice(&w[unc.len()..]);
+        OsString::from_wide(&out)
+    } else if w.starts_with(&verbatim) {
+        OsString::from_wide(&w[verbatim.len()..])
+    } else {
+        OsString::from_wide(w)
+    }
 }
 
 /// Debug builds: the object behind `h` must be inside the TestZone before it is changed.

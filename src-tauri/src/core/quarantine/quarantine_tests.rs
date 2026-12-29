@@ -1,0 +1,858 @@
+//! The quarantine job (T4) on fixtures under `C:\ClearCache_TestZone\scan-tests\`: a real scan
+//! of a fake user folder with the built-in rules, a real selection, then the job. Names follow
+//! the plan's test table (`sN_`, `dN_`, `aN_`).
+
+use super::*;
+use crate::core::accounting::Win32Opener;
+use crate::core::scan::progress::Progress;
+use crate::core::scan::syncroots::{SyncRootDetection, SyncRootSource};
+use crate::core::scan::tests::t4::env_for;
+use crate::core::scan::{walk_phase, ScanConfig};
+use crate::core::selection::{toggle_select, RowState, StartOptions};
+use crate::core::testzone::{fixture, junction, odd_dir, offline, write_file};
+use std::os::windows::fs::OpenOptionsExt;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+use tempfile::TempDir;
+
+const NPM: &str = r"AppData\Local\npm-cache";
+const TEMP: &str = r"AppData\Local\Temp";
+const OLLAMA: &str = r".ollama\models";
+
+fn w() -> DiskWrite {
+    guard::begin().expect("tests run unelevated")
+}
+
+/// Fields drop in order: the fixture goes last.
+struct Fx {
+    session: Arc<ScanSession>,
+    gen: u64,
+    result: ScanResult,
+    home: PathBuf,
+    env: Env,
+    dir: TempDir,
+}
+
+/// A fake user folder `home` (also the scan root) with `build` run on it, scanned with the
+/// built-in rules (threshold 1 byte: every folder is a row) and its selection started.
+fn scan(build: impl FnOnce(&Path)) -> Fx {
+    scan_with(build, false)
+}
+
+fn scan_with(build: impl FnOnce(&Path), paused: bool) -> Fx {
+    let dir = fixture();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    build(&home);
+    let c = config(&home);
+    let sync = SyncRootDetection::with_roots(Vec::new());
+    let session = Arc::new(ScanSession::default());
+    let guard = session.try_begin(None).unwrap();
+    let gen = guard.generation;
+    let (r, _) = walk_phase(&c, &sync, &Progress::default()).unwrap();
+    assert!(session.set_result(gen, r.clone()));
+    drop(guard);
+    selection::start(
+        &session,
+        gen,
+        StartOptions {
+            opener: Arc::new(Win32Opener),
+            sync,
+            max_depth: 512,
+            auto_check: false,
+            paused,
+        },
+    );
+    let env = test_env(dir.path(), &home, c.rules.clone(), Vec::new());
+    Fx {
+        session,
+        gen,
+        result: r,
+        home,
+        env,
+        dir,
+    }
+}
+
+fn config(home: &Path) -> ScanConfig {
+    crate::core::scan::tests::t5::rules_cfg(home, home, 1)
+}
+
+fn test_env(dir: &Path, home: &Path, rules: Option<Arc<RuleMatcher>>, sync: Vec<PathBuf>) -> Env {
+    let home = home.to_path_buf();
+    Env {
+        root: dir.join("q"),
+        db: dir.join(r"db\t.db"),
+        rules,
+        protect: Box::new(move || {
+            ProtectContext::new(env_for(&home), &SyncRootDetection::with_roots(sync.clone()))
+        }),
+        processes: Box::new(|| Ok(Vec::new())),
+        same_volume: |a, b| a == b,
+        hook: None,
+    }
+}
+
+impl Fx {
+    fn path(&self, rel: &str) -> PathBuf {
+        self.home.join(rel)
+    }
+
+    fn id(&self, rel: &str) -> u32 {
+        let p = self.path(rel);
+        self.result
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == p)
+            .unwrap_or_else(|| panic!("no folder row {p:?}"))
+            .id
+    }
+
+    /// The Temp folder's virtual row ("오래된 임시 파일").
+    fn temp_row(&self) -> u32 {
+        let temp = self.id(TEMP);
+        self.result
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Virtual && n.parent_id == Some(temp))
+            .expect("a Temp row")
+            .id
+    }
+
+    /// Checks the rows and waits until each is selected (its bytes counted).
+    fn select(&self, ids: &[u32]) {
+        for id in ids {
+            toggle_select(&self.session, self.gen, *id).expect("selectable");
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let v = selection::view(&self.session).unwrap();
+            let done = ids.iter().all(|id| {
+                v.rows
+                    .iter()
+                    .any(|r| r.id == *id && r.state == RowState::Selected)
+            });
+            if done && v.total.calculating == 0 {
+                return;
+            }
+            assert!(Instant::now() < until, "rows not selected: {v:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The request the screen would send for its current view.
+    fn request(&self) -> Request {
+        let v = selection::view(&self.session).unwrap();
+        Request {
+            generation: self.gen,
+            seq: v.seq,
+            ids: v
+                .rows
+                .iter()
+                .filter(|r| r.state == RowState::Selected)
+                .map(|r| r.id)
+                .collect(),
+        }
+    }
+
+    fn run(&self) -> Result<Report, Refused> {
+        self.run_req(&self.request())
+    }
+
+    fn run_req(&self, req: &Request) -> Result<Report, Refused> {
+        quarantine(
+            &self.session,
+            &self.env,
+            req,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+    }
+
+    /// Selects the rows and runs the job.
+    fn quarantine(&self, rels: &[&str]) -> Report {
+        let ids: Vec<u32> = rels.iter().map(|r| self.id(r)).collect();
+        self.select(&ids);
+        self.run().expect("not refused")
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.env.db).unwrap().store
+    }
+
+    fn folder(&self) -> UserFolder {
+        guard::open_user_folder(&w(), &self.env.root).unwrap()
+    }
+
+    /// Where entry `id` sits in the quarantine folder.
+    fn inside(&self, e: &store::Entry) -> PathBuf {
+        self.folder()
+            .path()
+            .join(&e.item.day)
+            .join(e.id.to_string())
+            .join(&e.item.item_name)
+    }
+
+    fn logs(&self) -> Vec<store::LoggedAction> {
+        self.store().logs().unwrap()
+    }
+}
+
+fn only_skip(r: &Report) -> Skip {
+    assert_eq!(r.moved(), 0, "{:?}", r.items);
+    let s = r.skipped();
+    assert_eq!(s.len(), 1, "{:?}", r.items);
+    s[0].1.clone()
+}
+
+fn npm(home: &Path) {
+    write_file(&home.join(NPM).join(r"_cacache\a.bin"), 300);
+    write_file(&home.join(NPM).join("b.bin"), 200);
+}
+
+// ----- moving -----
+
+#[test]
+fn t4_moves_a_selected_rule_folder_and_records_it() {
+    let fx = scan(npm);
+    let id = fx.id(NPM);
+    let report = fx.quarantine(&[NPM]);
+    assert_eq!(report.moved(), 1, "{:?}", report.items);
+    assert!(report.stopped.is_none());
+    assert_eq!(report.moved_rows, vec![id]);
+    assert!(!fx.path(NPM).exists());
+
+    let entries = fx.store().entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    let e = &entries[0];
+    assert_eq!(e.status, Status::Held);
+    assert_eq!(e.item.item_name, "npm-cache");
+    assert_eq!(Path::new(&e.item.original_path), fx.path(NPM));
+    // Measured now; the exclusive bytes are the selection's kept result.
+    assert_eq!(e.item.size_logical, 500);
+    assert_eq!(e.item.size_exclusive, Some(report.exclusive_bytes));
+    assert!(report.exclusive_bytes >= 500);
+    let moved = fx.inside(e);
+    assert_eq!(fs::metadata(moved.join("b.bin")).unwrap().len(), 200);
+    assert_eq!(
+        fsops::look_at(&moved).unwrap().id.to_hex(),
+        e.item.file_id,
+        "the same object, moved"
+    );
+    let logs = fx.logs();
+    assert!(logs
+        .iter()
+        .any(|l| l.action == "quarantine" && l.result == "ok"));
+
+    // The row is "격리함으로 옮김" and cannot be checked again.
+    let blocked = fx
+        .session
+        .with_node(fx.gen, id, |n| n.blocked.clone())
+        .flatten();
+    assert_eq!(blocked, Some(Blocked::Quarantined));
+    let again = toggle_select(&fx.session, fx.gen, id);
+    assert_eq!(
+        again,
+        Err(selection::Refusal::Blocked {
+            blocked: Blocked::Quarantined
+        })
+    );
+    assert!(selection::view(&fx.session).unwrap().rows.is_empty());
+}
+
+fn set_times(path: &Path, created: SystemTime, modified: SystemTime) {
+    use std::os::windows::fs::FileTimesExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    f.set_times(
+        fs::FileTimes::new()
+            .set_created(created)
+            .set_modified(modified),
+    )
+    .unwrap();
+}
+
+fn days_ago(n: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(n * 24 * 3600)
+}
+
+/// Temp with four old members (one named `manifest.json`, A5) and one new item.
+fn temp(home: &Path) {
+    let t = home.join(TEMP);
+    for f in [
+        "old1.txt",
+        "old2.txt",
+        "manifest.json",
+        r"olddir\f.txt",
+        "new.txt",
+    ] {
+        write_file(&t.join(f), 10);
+    }
+    let old = days_ago(30);
+    for f in [
+        "old1.txt",
+        "old2.txt",
+        "manifest.json",
+        r"olddir\f.txt",
+        "olddir",
+    ] {
+        set_times(&t.join(f), old, old);
+    }
+}
+
+#[test]
+fn d10_temp_members_move_one_by_one_and_one_touched_since_stays() {
+    let fx = scan(temp);
+    let row = fx.temp_row();
+    fx.select(&[row]);
+    // Written to after the scan (T5 audit PoC F5): "최근에 바뀜".
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(fx.path(TEMP).join("old2.txt"))
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"four").unwrap();
+    drop(f);
+    let r = fx.run().unwrap();
+    assert_eq!(r.moved(), 3, "{:?}", r.items);
+    assert_eq!(
+        r.skipped(),
+        vec![(fx.path(TEMP).join("old2.txt").as_path(), &Skip::Recent)]
+    );
+    assert_eq!(r.moved_rows, vec![row]);
+    assert_eq!(
+        r.exclusive_bytes, 0,
+        "members have no exclusive bytes of their own"
+    );
+    assert_eq!(r.unverified_bytes, 30);
+    for gone in ["old1.txt", "manifest.json", "olddir"] {
+        assert!(!fx.path(TEMP).join(gone).exists(), "{gone}");
+    }
+    for stays in ["old2.txt", "new.txt"] {
+        assert!(fx.path(TEMP).join(stays).exists(), "{stays}");
+    }
+    // A5: a member named like a manifest moves as any other; manifests sit beside the item
+    // folders.
+    let entries = fx.store().entries().unwrap();
+    let m = entries
+        .iter()
+        .find(|e| e.item.item_name == "manifest.json")
+        .unwrap();
+    assert_eq!(fs::metadata(fx.inside(m)).unwrap().len(), 10);
+    assert!(entries
+        .iter()
+        .all(|e| e.status == Status::Held && e.item.size_exclusive.is_none()));
+    assert!(fx
+        .logs()
+        .iter()
+        .any(|l| l.result == "refused" && l.error.as_deref() == Some("최근에 바뀜")));
+}
+
+// ----- the gate -----
+
+#[test]
+fn d4_another_generation_is_refused_and_logged() {
+    let fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let mut req = fx.request();
+    req.generation += 1;
+    assert_eq!(
+        fx.run_req(&req).unwrap_err(),
+        Refused::Selection(ClaimError::StaleGeneration)
+    );
+    assert!(fx.path(NPM).exists());
+    assert!(fx.store().entries().unwrap().is_empty());
+    let logs = fx.logs();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(
+        (logs[0].action.as_str(), logs[0].result.as_str()),
+        ("refused", "refused")
+    );
+    assert!(logs[0].error.as_deref().unwrap().contains("요청 세대"));
+    // The job flag is down again: the selection can change.
+    assert!(!fx.session.job_running());
+}
+
+#[test]
+fn t4_rows_or_a_view_the_screen_did_not_show_are_refused() {
+    let fx = scan(|h| {
+        npm(h);
+        write_file(&h.join(r"AppData\Local\pip\Cache\x.bin"), 10);
+    });
+    fx.select(&[fx.id(NPM)]);
+    let req = fx.request();
+    let other = Request {
+        ids: vec![fx.id(r"AppData\Local\pip\Cache")],
+        ..req.clone()
+    };
+    let more = Request {
+        ids: vec![req.ids[0], fx.id(r"AppData\Local\pip\Cache")],
+        ..req.clone()
+    };
+    let twice = Request {
+        ids: vec![req.ids[0], req.ids[0]],
+        ..req.clone()
+    };
+    let behind = Request {
+        seq: req.seq - 1,
+        ..req.clone()
+    };
+    for bad in [other, more, twice, behind] {
+        assert_eq!(
+            fx.run_req(&bad).unwrap_err(),
+            Refused::Selection(ClaimError::Changed),
+            "{bad:?}"
+        );
+    }
+    assert!(fx.store().entries().unwrap().is_empty());
+    // The view the screen shows now still works.
+    assert_eq!(fx.run().unwrap().moved(), 1);
+}
+
+#[test]
+fn d13_a_row_still_counted_refuses_the_job() {
+    let fx = scan_with(npm, true); // the worker waits: the row stays queued
+    toggle_select(&fx.session, fx.gen, fx.id(NPM)).unwrap();
+    let v = selection::view(&fx.session).unwrap();
+    let req = Request {
+        generation: fx.gen,
+        seq: v.seq,
+        ids: Vec::new(),
+    };
+    assert_eq!(
+        fx.run_req(&req).unwrap_err(),
+        Refused::Selection(ClaimError::Calculating)
+    );
+    assert!(fx.path(NPM).exists());
+}
+
+#[test]
+fn t4_a_second_job_is_refused_while_one_runs() {
+    let fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let _job = fx.session.begin_job().unwrap();
+    assert!(matches!(fx.run(), Err(Refused::Busy(_))));
+}
+
+// ----- S3: changed since the scan -----
+
+/// Scans `npm`, selects it, runs `change` and then the job. `change`'s value lives as long
+/// as the fixture (a guard to undo an attribute).
+fn npm_after<T>(change: impl FnOnce(&Fx) -> T) -> (Fx, Report, T) {
+    let fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let keep = change(&fx);
+    let r = fx.run().expect("not refused");
+    (fx, r, keep)
+}
+
+fn nothing_moved(fx: &Fx) {
+    assert!(fx.store().entries().unwrap().is_empty(), "no record left");
+    let day = fx.folder().path().join(store::local_day());
+    let left = fs::read_dir(&day).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(left, 0, "no item folder or manifest left");
+}
+
+#[test]
+fn s3_folder_replaced_by_a_junction_is_refused() {
+    let (fx, r, _) = npm_after(|fx| {
+        let outside = fx.dir.path().join("outside");
+        write_file(&outside.join("keep.txt"), 5);
+        fs::rename(fx.path(NPM), fx.dir.path().join("npm-real")).unwrap();
+        junction(&fx.path(NPM), &outside);
+    });
+    assert_eq!(only_skip(&r), refused(Reason::Reparse));
+    assert!(fx.dir.path().join(r"outside\keep.txt").exists());
+    nothing_moved(&fx);
+}
+
+#[test]
+fn s3_cloud_attribute_is_refused() {
+    let (fx, r, _guard) = npm_after(|fx| offline(&fx.path(NPM)));
+    assert_eq!(only_skip(&r), refused(Reason::CloudFile));
+    nothing_moved(&fx);
+}
+
+#[test]
+fn s3_credential_file_added_is_refused() {
+    let (fx, r, _) = npm_after(|fx| write_file(&fx.path(NPM).join("vault.kdbx"), 5));
+    assert!(
+        matches!(
+            &only_skip(&r),
+            Skip::Refused {
+                refusal: protect::Refusal::Protected {
+                    protection: Protection::Contains(_)
+                }
+            }
+        ),
+        "{:?}",
+        r.items
+    );
+    nothing_moved(&fx);
+}
+
+#[test]
+fn s11_virtual_disk_added_is_refused() {
+    let (fx, r, _) = npm_after(|fx| write_file(&fx.path(NPM).join(r"_cacache\disk.vhdx"), 5));
+    assert!(
+        matches!(
+            &only_skip(&r),
+            Skip::Refused {
+                refusal: protect::Refusal::Protected {
+                    protection: Protection::Contains(Reason::VirtualDisk)
+                }
+            }
+        ),
+        "{:?}",
+        r.items
+    );
+    nothing_moved(&fx);
+}
+
+#[test]
+fn s3_recreated_folder_is_another_object() {
+    let (fx, r, _) = npm_after(|fx| {
+        fs::remove_dir_all(fx.path(NPM)).unwrap();
+        npm(&fx.home);
+    });
+    assert_eq!(only_skip(&r), changed("다른 항목(파일 ID)"));
+    nothing_moved(&fx);
+}
+
+fn project(home: &Path) {
+    write_file(&home.join(r"proj\package.json"), 2);
+    write_file(&home.join(r"proj\node_modules\dep\index.js"), 50);
+}
+
+#[test]
+fn s3_changed_verdict_is_refused() {
+    let fx = scan(project);
+    fx.select(&[fx.id(r"proj\node_modules")]);
+    // Without its package file `node_modules` is no longer the rule's folder.
+    fs::remove_file(fx.path(r"proj\package.json")).unwrap();
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), changed("판정"));
+    // A repository made around it after the scan changes the verdict too.
+    let fx = scan(project);
+    fx.select(&[fx.id(r"proj\node_modules")]);
+    fs::create_dir(fx.path(r"proj\.git")).unwrap();
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), changed("판정"));
+    assert!(fx.path(r"proj\node_modules\dep\index.js").exists());
+}
+
+#[test]
+fn q3_git_made_inside_a_rule_folder_after_the_scan_is_refused() {
+    let fx = scan(project);
+    fx.select(&[fx.id(r"proj\node_modules")]);
+    fs::create_dir(fx.path(r"proj\node_modules\dep\.git")).unwrap();
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), changed("안에 git 저장소가 생김"));
+    nothing_moved(&fx);
+}
+
+// ----- S6, S7, S10 -----
+
+#[test]
+fn s6_a_file_open_inside_leaves_everything_in_place() {
+    let (fx, r, _open) = npm_after(|fx| {
+        // Opened without delete sharing, as most programs open their files.
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ
+            .open(fx.path(NPM).join("b.bin"))
+            .unwrap()
+    });
+    assert!(matches!(only_skip(&r), Skip::InUse { .. }), "{:?}", r.items);
+    assert!(fx.path(NPM).join("b.bin").exists());
+    nothing_moved(&fx);
+    assert!(fx
+        .logs()
+        .iter()
+        .any(|l| l.result == "refused" && l.error.as_deref().unwrap().starts_with("사용 중")));
+}
+
+fn ollama(home: &Path) {
+    write_file(&home.join(OLLAMA).join(r"blobs\sha256-1"), 40);
+}
+
+#[test]
+fn s6_a_running_app_of_the_rule_refuses_and_an_unknown_list_too() {
+    let mut fx = scan(ollama);
+    fx.select(&[fx.id(OLLAMA)]);
+    fx.env.processes = Box::new(|| Ok(vec!["explorer.exe".into(), "Ollama.exe".into()]));
+    let r = fx.run().unwrap();
+    assert_eq!(
+        only_skip(&r),
+        Skip::AppRunning {
+            app: "ollama.exe".into()
+        }
+    );
+    fx.env.processes = Box::new(|| Err("스냅숏 실패".into()));
+    let r = fx.run().unwrap();
+    assert!(matches!(only_skip(&r), Skip::AppsUnknown { .. }));
+    // A rule without apps never asks for the list.
+    fx.env.processes = Box::new(|| panic!("not asked"));
+    let npm_fx = scan(npm);
+    let mut env = test_env(
+        npm_fx.dir.path(),
+        &npm_fx.home,
+        npm_fx.env.rules.clone(),
+        Vec::new(),
+    );
+    env.processes = Box::new(|| panic!("not asked"));
+    npm_fx.select(&[npm_fx.id(NPM)]);
+    let r = quarantine(
+        &npm_fx.session,
+        &env,
+        &npm_fx.request(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(r.moved(), 1);
+    // The real list can be read.
+    assert!(running_programs()
+        .unwrap()
+        .iter()
+        .any(|p| paths::eq_ci(p, "cargo.exe") || p.to_lowercase().ends_with(".exe")));
+    assert!(fx.path(OLLAMA).exists());
+}
+
+#[test]
+fn s7_a_sync_root_found_now_refuses() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    // Detected again right before the move: a root added after the scan counts.
+    fx.env = test_env(
+        fx.dir.path(),
+        &fx.home,
+        fx.env.rules.clone(),
+        vec![fx.path(r"AppData\Local")],
+    );
+    let r = fx.run().unwrap();
+    assert!(
+        matches!(
+            &only_skip(&r),
+            Skip::Refused {
+                refusal: protect::Refusal::Protected { .. }
+            }
+        ),
+        "{:?}",
+        r.items
+    );
+    nothing_moved(&fx);
+}
+
+struct Failing;
+impl SyncRootSource for Failing {
+    fn name(&self) -> &'static str {
+        "failing"
+    }
+    fn read(&self) -> Result<Vec<PathBuf>, String> {
+        Err("읽기 실패".into())
+    }
+}
+
+#[test]
+fn s7_every_sync_source_failing_refuses_items_in_the_user_folder() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let home = fx.home.clone();
+    fx.env.protect = Box::new(move || {
+        ProtectContext::new(
+            env_for(&home),
+            &SyncRootDetection::detect(&[Box::new(Failing)]),
+        )
+    });
+    let r = fx.run().unwrap();
+    assert_eq!(
+        only_skip(&r),
+        Skip::Refused {
+            refusal: protect::Refusal::SyncDetectionFailed
+        }
+    );
+}
+
+#[test]
+fn s10_another_volume_is_refused_and_nothing_copied() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    fx.env.same_volume = |_, _| false;
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), Skip::OtherVolume);
+    nothing_moved(&fx);
+}
+
+// ----- swaps and stops -----
+
+#[test]
+fn t4_a_parent_swapped_for_a_junction_before_the_hold_is_refused() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let local = fx.path(r"AppData\Local");
+    let real = fx.dir.path().join("local-real");
+    let done = AtomicBool::new(false);
+    fx.env.hook = Some(Box::new(move |at, _| {
+        if at == Point::BeforeHold && !done.swap(true, Ordering::SeqCst) {
+            fs::rename(&local, &real).unwrap();
+            junction(&local, &real);
+        }
+        Flow::Go
+    }));
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), refused(Reason::Reparse));
+    assert!(fx.dir.path().join(r"local-real\npm-cache\b.bin").exists());
+    nothing_moved(&fx);
+}
+
+#[test]
+fn t4_the_held_parent_cannot_be_swapped() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let local = fx.path(r"AppData\Local");
+    let away = fx.dir.path().join("away");
+    let tried = Arc::new(Mutex::new(None));
+    let seen = tried.clone();
+    fx.env.hook = Some(Box::new(move |at, _| {
+        if at == Point::AfterHold {
+            *seen.lock().unwrap() = Some(fs::rename(&local, &away).is_ok());
+        }
+        Flow::Go
+    }));
+    let r = fx.run().unwrap();
+    assert_eq!(
+        *tried.lock().unwrap(),
+        Some(false),
+        "the rename was refused"
+    );
+    assert_eq!(r.moved(), 1);
+}
+
+#[test]
+fn t4_a_stop_before_the_rename_reconciles_to_nothing() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    fx.env.hook = Some(Box::new(|at, _| {
+        if at == Point::BeforeRename {
+            Flow::Crash
+        } else {
+            Flow::Go
+        }
+    }));
+    fx.run().unwrap();
+    let store = fx.store();
+    assert_eq!(store.entries().unwrap()[0].status, Status::Moving);
+    store::reconcile(&store, &w(), &fx.folder()).unwrap();
+    assert!(store.entries().unwrap().is_empty());
+    assert!(fx.path(NPM).join("b.bin").exists());
+}
+
+#[test]
+fn t4_a_stop_after_the_rename_reconciles_to_held() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    fx.env.hook = Some(Box::new(|at, _| {
+        if at == Point::AfterRename {
+            Flow::Crash
+        } else {
+            Flow::Go
+        }
+    }));
+    fx.run().unwrap();
+    let store = fx.store();
+    store::reconcile(&store, &w(), &fx.folder()).unwrap();
+    let e = &store.entries().unwrap()[0];
+    assert_eq!(e.status, Status::Held);
+    assert!(fx.inside(e).join("b.bin").exists());
+}
+
+#[test]
+fn a6_db_update_failure_stops_and_reconciles() {
+    let mut fx = scan(|h| {
+        npm(h);
+        write_file(&h.join(r"AppData\Local\pip\Cache\x.bin"), 10);
+    });
+    fx.select(&[fx.id(NPM), fx.id(r"AppData\Local\pip\Cache")]);
+    let first = AtomicBool::new(true);
+    fx.env.hook = Some(Box::new(move |at, _| {
+        if at == Point::AfterRename && first.swap(false, Ordering::SeqCst) {
+            Flow::FailStore
+        } else {
+            Flow::Go
+        }
+    }));
+    let r = fx.run().unwrap();
+    assert!(r.stopped.as_deref().unwrap().contains("시험용 쓰기 실패"));
+    assert_eq!(r.moved(), 1, "{:?}", r.items);
+    assert_eq!(r.skipped().len(), 1);
+    assert_eq!(r.skipped()[0].1, &Skip::Stopped);
+    let fixed = r.reconciled.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(fixed.changes.len(), 1, "{fixed:?}");
+    let store = fx.store();
+    let entries = store.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].status, Status::Held);
+    assert!(fx.inside(&entries[0]).exists());
+    assert_eq!(r.moved_rows.len(), 1);
+}
+
+#[test]
+fn t4_cancel_moves_nothing_more() {
+    let fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    let r = quarantine(
+        &fx.session,
+        &fx.env,
+        &fx.request(),
+        &AtomicBool::new(true),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(r.cancelled);
+    assert_eq!(only_skip(&r), Skip::Cancelled);
+    assert!(fx.path(NPM).exists());
+    // Nothing moved: the row can be checked again.
+    assert!(selection::view(&fx.session)
+        .unwrap()
+        .rows
+        .iter()
+        .any(|x| x.state == RowState::Selected));
+}
+
+#[test]
+fn t4_twin_with_a_trailing_dot_stays() {
+    let fx = scan(|h| {
+        npm(h);
+        let twin = h.join(r"AppData\Local\npm-cache.");
+        odd_dir(&twin);
+        crate::core::testzone::write_verbatim(&twin.join("twin.bin"), 7);
+    });
+    let r = fx.quarantine(&[NPM]);
+    assert_eq!(r.moved(), 1, "{:?}", r.items);
+    let twin = crate::core::paths::verbatim(&fx.path(r"AppData\Local\npm-cache.\twin.bin"));
+    assert_eq!(fs::metadata(twin).unwrap().len(), 7);
+    let e = &fx.store().entries().unwrap()[0];
+    assert!(fx.inside(e).join("b.bin").exists());
+}
+
+#[test]
+fn t4_progress_reports_each_item() {
+    let fx = scan(temp);
+    fx.select(&[fx.temp_row()]);
+    let mut seen = Vec::new();
+    let r = quarantine(
+        &fx.session,
+        &fx.env,
+        &fx.request(),
+        &AtomicBool::new(false),
+        &mut |i| seen.push(i.clone()),
+    )
+    .unwrap();
+    assert_eq!(seen, r.items);
+    assert_eq!(seen.len(), 4);
+}

@@ -70,7 +70,7 @@ pub struct ScanSession {
     job: AtomicBool,
     generation: AtomicU64,
     current: Mutex<Option<Current>>,
-    result: Mutex<Option<ScanResult>>,
+    pub(crate) result: Mutex<Option<ScanResult>>,
     /// The current scan's selection and job queue (M3b, `selection.rs`). Lock order: this,
     /// then `current` or `result`; never the other way round.
     pub(crate) selection: Mutex<Option<Selection>>,

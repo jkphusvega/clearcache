@@ -113,6 +113,10 @@ pub struct Rule {
     /// in a project is rebuilt from its package file, one elsewhere may belong to a tool.
     #[serde(default)]
     pub outside_repo_grade: Option<Grade>,
+    /// Programs (exe names, any case) that keep these files open or rewrite them: while one
+    /// runs, quarantine refuses the folder (S6, M4 T4). Left empty when there is none.
+    #[serde(default)]
+    pub apps: Vec<String>,
     /// Set by the loader, never read from the file.
     #[serde(skip)]
     pub source: RuleOrigin,
@@ -453,6 +457,7 @@ pub(crate) mod testenv {
             older_than_days: None,
             when: When::default(),
             outside_repo_grade: None,
+            apps: Vec::new(),
             source: RuleOrigin::Builtin,
         }
     }

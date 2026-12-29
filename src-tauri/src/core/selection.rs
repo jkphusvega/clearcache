@@ -31,7 +31,7 @@ use super::events::EventBody;
 use super::rules::{Grade, VerdictSource};
 use super::scan::syncroots::SyncRootDetection;
 use super::scan::tree::{Blocked, NoTarget};
-use super::scan::{AccountingState, ScanResult};
+use super::scan::{AccountingState, PhaseStatus, ScanResult};
 use super::session::{CancelToken, ScanSession};
 
 /// Queue tiers, earliest first (D7, D21).
@@ -941,6 +941,120 @@ pub fn shown(session: &ScanSession) -> Option<ShownSelection> {
             generation: s.generation,
             view: s.view(),
         })
+}
+
+/// Why a quarantine job does not take the selection (M4 design 3, gate 2-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimError {
+    /// Another scan's request, or no selection for it (D4).
+    StaleGeneration,
+    /// The screen's selection is not Rust's: other rows, or an older view (`seq`).
+    Changed,
+    /// A row's or the total's bytes are still being counted, or M2 still runs (D13).
+    Calculating,
+    Empty,
+}
+
+impl std::fmt::Display for ClaimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ClaimError::StaleGeneration => "다른 스캔의 선택입니다. 다시 스캔한 결과에서 고르세요",
+            ClaimError::Changed => "화면의 선택이 바뀌었습니다. 선택을 확인하고 다시 누르세요",
+            ClaimError::Calculating => "확보량을 계산하는 중입니다. 계산이 끝난 뒤 다시 누르세요",
+            ClaimError::Empty => "고른 항목이 없습니다",
+        })
+    }
+}
+
+/// The rows a quarantine job moves (gate 3): exactly the selected rows, as the screen showed
+/// them in view `seq`, with each row's exclusive bytes from its kept result. Call it while
+/// holding the job flag (`ScanSession::begin_job`), so the selection cannot change after.
+/// Refused while anything is still counted: the job moves only rows whose bytes are known.
+pub fn claim_for_quarantine(
+    session: &ScanSession,
+    generation: u64,
+    seq: u64,
+    ids: &[u32],
+) -> Result<Vec<(u32, Option<u64>)>, ClaimError> {
+    let slot = session.selection.lock().unwrap();
+    let sel = slot
+        .as_ref()
+        .filter(|s| s.generation == generation)
+        .ok_or(ClaimError::StaleGeneration)?;
+    let m2_running = session
+        .with_result(generation, |r| {
+            r.summary.accounting_status == PhaseStatus::Running
+        })
+        .ok_or(ClaimError::StaleGeneration)?;
+    let mut wanted: Vec<u32> = ids.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let selected = sel.selected_ids();
+    if seq != sel.view_seq || wanted.len() != ids.len() || wanted != selected {
+        return Err(ClaimError::Changed);
+    }
+    let counting = sel
+        .rows
+        .values()
+        .any(|r| matches!(r.st, St::Queued(_) | St::Running(_) | St::WaitingM2));
+    if counting
+        || m2_running
+        || sel.running.is_some()
+        || !sel.queue.is_empty()
+        || matches!(sel.recount, Recount::Pending(_))
+    {
+        return Err(ClaimError::Calculating);
+    }
+    if selected.is_empty() {
+        return Err(ClaimError::Empty);
+    }
+    Ok(selected
+        .into_iter()
+        .map(|id| {
+            let bytes = sel.results.get(&id).map(|k| k.result.total.exclusive_bytes);
+            (id, bytes)
+        })
+        .collect())
+}
+
+/// After a quarantine job: the moved rows, and every row below them, become "격리함으로
+/// 옮김" in the result and the selection; they leave the selection and cannot be checked again
+/// in this scan. Called before the job flag drops. The view is sent, and a recount of the
+/// rows still selected starts if the total needs one.
+pub fn quarantined(session: &Arc<ScanSession>, generation: u64, moved: &[u32]) {
+    if moved.is_empty() {
+        return;
+    }
+    let (view, spawn) = {
+        let mut slot = session.selection.lock().unwrap();
+        let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
+            return;
+        };
+        let gone: Vec<u32> = (0..sel.info.len() as u32)
+            .filter(|id| moved.contains(id) || moved.iter().any(|m| sel.is_below(*id, *m)))
+            .collect();
+        {
+            let mut result = session.result.lock().unwrap();
+            if let Some(r) = result
+                .as_mut()
+                .filter(|r| r.summary.generation == generation)
+            {
+                for id in &gone {
+                    r.mark_quarantined(*id);
+                }
+            }
+        }
+        for id in &gone {
+            sel.remove(*id);
+            sel.info[*id as usize].blocked = Some(Blocked::Quarantined);
+        }
+        sel.refresh_total(session);
+        (sel.view(), claim_worker(sel))
+    };
+    session.emit(generation, EventBody::Selection(view));
+    if spawn {
+        spawn_worker(session.clone(), generation);
+    }
 }
 
 /// Sends the current view again (after a `Changed` refusal).
