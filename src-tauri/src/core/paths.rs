@@ -149,9 +149,61 @@ pub enum KnownFolder {
 }
 
 /// `SHGetKnownFolderPath`: where the shell keeps a known folder now (redirected or moved
-/// included).
+/// included). In a debug build started with [`DEBUG_HOME_VAR`], the fake user folder's.
 pub fn known_folder(folder: KnownFolder) -> Option<PathBuf> {
+    if let Some(home) = debug_home() {
+        if let Some(p) = debug_folder(&home, folder) {
+            return Some(p);
+        }
+    }
     win::known_folder(folder)
+}
+
+/// Debug builds only: a fake user folder inside `C:\ClearCache_TestZone` that stands in for
+/// the profile and its known folders (AppData, Documents, …), so the debug app can be tried end
+/// to end on test data: it changes nothing outside the TestZone (M4 T9). Release builds never
+/// read it; a value outside the TestZone is ignored.
+pub const DEBUG_HOME_VAR: &str = "CLEARCACHE_DEBUG_HOME";
+
+fn debug_home() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| debug_home_from(std::env::var_os(DEBUG_HOME_VAR)?.to_str()?))
+        .clone()
+}
+
+/// `value` when it is an absolute path strictly inside the TestZone, with no `.`/`..`.
+fn debug_home_from(value: &str) -> Option<PathBuf> {
+    const ZONE: &str = r"C:\ClearCache_TestZone\";
+    let p = Path::new(value);
+    // `Path::components` drops a `.` in the middle; look at the text.
+    let plain = !value.split('\\').any(|seg| seg == "." || seg == "..");
+    let inside = value.len() > ZONE.len()
+        && value.is_char_boundary(ZONE.len())
+        && eq_ci(&value[..ZONE.len()], ZONE);
+    (plain && inside && !value.contains('/')).then(|| p.to_path_buf())
+}
+
+/// Where a known folder sits in the fake user folder; program folders stay the system's.
+fn debug_folder(home: &Path, folder: KnownFolder) -> Option<PathBuf> {
+    let rel = match folder {
+        KnownFolder::Profile => "",
+        KnownFolder::LocalAppData => r"AppData\Local",
+        KnownFolder::RoamingAppData => r"AppData\Roaming",
+        KnownFolder::Documents => "Documents",
+        KnownFolder::Desktop => "Desktop",
+        KnownFolder::Pictures => "Pictures",
+        KnownFolder::Videos => "Videos",
+        KnownFolder::Music => "Music",
+        KnownFolder::ProgramFiles | KnownFolder::ProgramFilesX86 => return None,
+    };
+    Some(if rel.is_empty() {
+        home.to_path_buf()
+    } else {
+        home.join(rel)
+    })
 }
 
 /// The path Windows would use for `path`: `.` and `..` collapsed (`GetFullPathNameW`), and a
@@ -367,6 +419,43 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t9_debug_home_only_inside_the_testzone() {
+        let ok = r"C:\ClearCache_TestZone\app-check\home";
+        assert_eq!(debug_home_from(ok), Some(PathBuf::from(ok)));
+        assert!(debug_home_from(r"c:\clearcache_testzone\h").is_some());
+        for bad in [
+            r"C:\ClearCache_TestZone",
+            r"C:\ClearCache_TestZone\",
+            r"C:\ClearCache_TestZoneX\h",
+            r"C:\Users\me",
+            r"C:\ClearCache_TestZone\..\Users\me",
+            r"C:\ClearCache_TestZone\.\h",
+            r"C:/ClearCache_TestZone/h",
+            r"ClearCache_TestZone\h",
+            r"D:\ClearCache_TestZone\h",
+        ] {
+            assert_eq!(debug_home_from(bad), None, "{bad}");
+        }
+        // The tests run without the variable: the real folders.
+        assert_eq!(debug_home(), None);
+    }
+
+    #[test]
+    fn t9_debug_home_maps_profile_folders_not_program_folders() {
+        let h = Path::new(r"C:\ClearCache_TestZone\h");
+        assert_eq!(debug_folder(h, KnownFolder::Profile), Some(h.to_path_buf()));
+        assert_eq!(
+            debug_folder(h, KnownFolder::LocalAppData),
+            Some(h.join(r"AppData\Local"))
+        );
+        assert_eq!(
+            debug_folder(h, KnownFolder::Documents),
+            Some(h.join("Documents"))
+        );
+        assert_eq!(debug_folder(h, KnownFolder::ProgramFiles), None);
+    }
 
     #[test]
     fn within_is_case_insensitive_and_respects_component_boundary() {
