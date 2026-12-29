@@ -564,3 +564,37 @@ fn t1_exp_posix_delete_frees_the_name_while_a_reader_has_it_open() {
     assert_eq!(r.deleted, 2);
     assert!(gone);
 }
+
+/// T3 (D5): `look_at` names the same object the handle chain opens, does not follow a link at
+/// its end, reads the drive root as its folder, and refuses what is not a plain drive path.
+#[test]
+fn t3_look_at_matches_the_chain_and_not_the_link() {
+    let fx = fixture();
+    let d = fx.path().join("d");
+    write_file(&d.join("f.txt"), 10);
+    junction(&fx.path().join("j"), &d);
+    for p in [d.clone(), d.join("f.txt")] {
+        let (_c, h) = item(&p);
+        assert_eq!(look_at(&p).unwrap().id, info(&h).unwrap().id, "{p:?}");
+    }
+    let j = look_at(&fx.path().join("j")).unwrap();
+    assert!(j.is_reparse());
+    assert_ne!(j.id, look_at(&d).unwrap().id);
+    let drive = look_at(Path::new(r"C:\")).unwrap();
+    assert!(drive.is_dir && !drive.is_reparse());
+    let verbatim = paths::verbatim(&d.join("f.txt"));
+    assert_eq!(
+        look_at(&verbatim).unwrap().id,
+        look_at(&d.join("f.txt")).unwrap().id
+    );
+    assert_eq!(
+        look_at(&fx.path().join("gone")).err(),
+        Some(FsError::NotFound)
+    );
+    for bad in [r"d\f.txt", r"\\server\share\x", r"C:\a\..\b", r"C:d"] {
+        assert!(
+            matches!(look_at(Path::new(bad)), Err(FsError::BadName(_))),
+            "{bad}"
+        );
+    }
+}

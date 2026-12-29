@@ -7,6 +7,9 @@
 //!   carry it, and anything from an older generation is dropped here and on the screen.
 //! - Background jobs register a cancel token under their generation; a new scan or the cancel
 //!   button cancels every token of the current generation.
+//! - One quarantine, restore or purge job at a time (M4 eng review D6). While it runs a new
+//!   scan and every selection change are refused ("격리 작업 중입니다"): the job works from this
+//!   scan's `targets`, and the table and selection must stay as they were when it started.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,6 +66,8 @@ impl Current {
 #[derive(Default)]
 pub struct ScanSession {
     walking: AtomicBool,
+    /// A quarantine, restore or purge job runs (D6).
+    job: AtomicBool,
     generation: AtomicU64,
     current: Mutex<Option<Current>>,
     result: Mutex<Option<ScanResult>>,
@@ -85,15 +90,35 @@ impl Drop for WalkGuard {
     }
 }
 
+/// Held while a quarantine, restore or purge job runs (D6).
+pub struct JobGuard {
+    session: Arc<ScanSession>,
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.session.job.store(false, Ordering::SeqCst);
+    }
+}
+
+pub const JOB_RUNNING: &str = "격리 작업 중입니다";
+
 impl ScanSession {
-    /// Starts a new scan: refused while a walk runs (D17); otherwise cancels everything the
-    /// previous scan still has running, clears its result and opens a new generation.
+    /// Starts a new scan: refused while a walk or a quarantine job runs (D17, D6); otherwise
+    /// cancels everything the previous scan still has running, clears its result and opens a
+    /// new generation.
     pub fn try_begin(
         self: &Arc<Self>,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<WalkGuard, String> {
         if self.walking.swap(true, Ordering::SeqCst) {
             return Err("이미 스캔 중입니다".into());
+        }
+        // Set first, then looked at the other's flag (both `SeqCst`): a scan and a job that
+        // start together cannot both go ahead.
+        if self.job.load(Ordering::SeqCst) {
+            self.walking.store(false, Ordering::SeqCst);
+            return Err(JOB_RUNNING.into());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let progress = Progress::new();
@@ -121,6 +146,27 @@ impl ScanSession {
 
     pub fn is_walking(&self) -> bool {
         self.walking.load(Ordering::SeqCst)
+    }
+
+    /// Starts a quarantine, restore or purge job: refused while a walk or another job runs.
+    /// The flag is set under the selection lock, so a selection change either finished before
+    /// or sees it and is refused (`selection::Refusal::JobRunning`).
+    pub fn begin_job(self: &Arc<Self>) -> Result<JobGuard, String> {
+        let _sel = self.selection.lock().unwrap();
+        if self.job.swap(true, Ordering::SeqCst) {
+            return Err(JOB_RUNNING.into());
+        }
+        if self.walking.load(Ordering::SeqCst) {
+            self.job.store(false, Ordering::SeqCst);
+            return Err("스캔 중입니다".into());
+        }
+        Ok(JobGuard {
+            session: self.clone(),
+        })
+    }
+
+    pub fn job_running(&self) -> bool {
+        self.job.load(Ordering::SeqCst)
     }
 
     /// The generation of the latest scan (0 before the first).

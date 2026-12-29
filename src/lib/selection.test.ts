@@ -66,6 +66,12 @@ describe("boxState", () => {
 });
 
 describe("warningFor (3A)", () => {
+  it("a rule folder with a git repository inside gets the strong one whatever its grade (Q3)", () => {
+    const safe = makeVerdict({ grade: "safe", source: "rule" });
+    expect(warningFor(makeNode({ id: 1, verdict: safe, repo_inside: "pkg" }))).toBe("strong");
+    expect(warningFor(makeNode({ id: 1, verdict: null, repo_inside: "pkg" }))).toBe("strong");
+  });
+
   it("unknown and rule user data get the normal dialog, safety-fixed user data the strong one", () => {
     expect(warningFor(makeNode({ id: 1, verdict: makeVerdict({ grade: "unknown" }) }))).toBe("normal");
     expect(warningFor(makeNode({ id: 1, verdict: makeVerdict({ grade: "user_data", source: "rule" }) }))).toBe("normal");
@@ -84,6 +90,7 @@ describe("groupBox (D7)", () => {
     calculating: 0,
     selectable: 5,
     blocked: [],
+    review: 0,
     ...over,
   });
 
@@ -106,6 +113,15 @@ describe("groupBox (D7)", () => {
     expect(b.line).toBe("5개 중 3개 선택 · 2개 선택 불가 · 계산 중 2개");
     expect(b.tooltip).toBe("동기화 폴더 위치를 확인하지 못해 막았습니다 1개, 상위 폴더 선택됨 1개");
     expect(b.disabled).toBeUndefined();
+  });
+
+  it("members with a git repository inside: 따로 확인 필요 K개, and only those left disables the press (Q3)", () => {
+    const some = groupBox(group, gv({ check: "some", checked: 3, selectable: 0, review: 2 }), []);
+    expect(some.line).toBe("5개 중 3개 선택 · 따로 확인 필요 2개");
+    expect(some.tooltip).toBe("안에 git 저장소가 있어 하나씩 확인해서 고름 2개");
+    expect(some.disabled).toBeUndefined();
+    const only = groupBox(group, gv({ selectable: 0, review: 5 }), []);
+    expect(only.disabled).toBe("안에 git 저장소가 있어 하나씩 확인해서 고름 5개");
   });
 
   it("no member can be checked: disabled with the reasons", () => {
@@ -181,5 +197,9 @@ describe("indexSelection", () => {
     expect(refusalText({ kind: "parent_selected" })).toBe(PARENT_SELECTED);
     expect(refusalText({ kind: "stale_generation" })).toContain("스캔 결과가 바뀌었습니다");
     expect(refusalText({ kind: "changed" })).toBe("그사이 선택 상태가 바뀌었습니다. 화면을 확인하고 다시 누르세요.");
+    expect(refusalText({ kind: "job_running" })).toBe("격리 작업 중입니다. 끝난 뒤 다시 누르세요.");
+    expect(refusalText({ kind: "group_needs_review", count: 2 })).toBe(
+      "안에 git 저장소가 있는 2개는 묶음으로 고르지 않습니다. 하나씩 눌러 확인한 뒤 고르세요.",
+    );
   });
 });

@@ -36,6 +36,7 @@ export function makeNode(over: Partial<FlatNode> & Pick<FlatNode, "id">): FlatNo
     category: null,
     blocked: { kind: "not_judged" },
     item_count: null,
+    repo_inside: null,
     ...over,
   };
 }
@@ -63,6 +64,7 @@ export function makeSummary(over: Partial<ScanSummary> = {}): ScanSummary {
     files: 0,
     elapsed_ms: 0,
     accounting_ms: null,
+    file_id_ms: 0,
     accounting_status: "not_needed",
     skipped_count: 0,
     cloud_only_files: 0,

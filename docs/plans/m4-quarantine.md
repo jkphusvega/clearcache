@@ -246,7 +246,7 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 - [x] **T0 (P1, ~1일 / ~40분)** — 등록하지 않는 동기화 도구 조사(2차 감사 B2): 네이버 MYBOX, Google Drive(미러), Dropbox, Synology Drive, Syncthing, MEGA. 이 PC에서 설치·등록 여부와 설정 파일 위치를 확인하고, 제품마다 감지 방법(표식 파일, 설정 파일의 폴더 목록, 레지스트리)을 정리해 `SyncRootSource`로 붙인다. 표식 파일은 순회가 보고 `SyncRoot`로 올린다. 테스트: 표식·설정 파일 픽스처, 실패는 그 소스의 실패.
 - [x] **T1 (P1, ~1일 / ~40분)** — `fsops.rs`와 실험: 핸들 열기, `FILE_ID_INFO`, 상위 사슬, 핸들 rename(`RootDirectory`), 핸들 지우기, SDDL ACL, `GetDiskFreeSpaceExW`. 실험 기록(이 문서 "T1 실험 기록"): 공유 모드별 디렉터리 rename, 상위 핸들 공유 모드, 다른 볼륨 rename, POSIX 지우기. 디버그 TestZone 제한을 여기서 건다.
 - [x] **T2 (P1, ~1일 / ~30분)** — `store.rs`: `rusqlite`, 스키마·버전, 세 테이블, 먼저 기록, 맞추기, 깨진 DB 처리, 매니페스트 되살리기. `guard.rs`의 격리함 부분: 루트·SID 폴더·ACL 확인(S4), 디버그 TestZone 제한. 루트 설정 값을 `policy.rs`·`protect.rs`에 연결.
-- [ ] **T3 (P1, ~1일 / ~40분)** — 스캔 쪽 준비: 정리 뒤 선택할 수 있는 행과 Temp 구성원의 파일 ID 기록(D5, 못 열면 "확인 불가"로 막음, 비용 측정), `repo_inside`(Q3, `git_below`에서; 순회의 기존 `contains_repo`와 다른 값)와 선택의 처리, `get_selection` 세대, `ScanResult::snapshot(id)`(`targets` 옆, 격리 직전 `check_item`의 `ItemSnapshot`을 선택과 같은 정보로 만듦, 범위 점검 2), `Blocked::Quarantined`, 격리 작업 중 새 스캔·체크·묶음 누름·[미리 고른 것 해제] 거부(D6).
+- [x] **T3 (P1, ~1일 / ~40분)** — 스캔 쪽 준비("T3 기록"): 정리 뒤 선택할 수 있는 행과 Temp 구성원의 파일 ID 기록(D5, 못 열면 "확인 불가"로 막음, 비용 측정), `repo_inside`(Q3, `git_below`에서; 순회의 기존 `contains_repo`와 다른 값)와 선택의 처리, `get_selection` 세대, `ScanResult::snapshot(id)`(`targets` 옆, 격리 직전 `check_item`의 `ItemSnapshot`을 선택과 같은 정보로 만듦, 범위 점검 2), `Blocked::Quarantined`, 격리 작업 중 새 스캔·체크·묶음 누름·[미리 고른 것 해제] 거부(D6).
 - [ ] **T4 (P1, ~1.5일 / ~50분)** — 격리 흐름(3절): 관문, 항목별 검사 1~13, Temp 구성원, 앱 실행 확인(`mod.rs`, E4), 진행·결과 이벤트, 취소. 테스트 S2·S3·S6·S7·S9·S10·S11, D4·D10·D13, 바꿔치기, 꺼짐 복구, 쌍둥이.
 - [ ] **T5 (P1, ~1일 / ~40분)** — 복원(4절): S12, 충돌 세 가지, `PickLocation`(`IFileOpenDialog`). 테스트 S12, 충돌, 상위 없음.
 - [ ] **T6 (P1, ~1일 / ~40분)** — 완전 삭제와 영수증(5절): 핸들 후위 순회(E3), 일부 삭제·재시도, 영수증. 테스트 S1·S5·S8, 읽기 전용·깊은 폴더.
@@ -352,6 +352,45 @@ S1~S12(SPEC M4 완료 조건 표를 그대로 테스트로):
 - 루트 연결: 순회 건너뜀, 보호 판정.
 
 테스트 픽스처는 DB와 쥔 핸들을 먼저 닫아야 지워진다. 처음에는 순서가 틀려 44개가 남았고, 고친 뒤 `scan-tests`가 비는 것을 확인했다.
+
+## T3 기록 (2026-12-29)
+
+**만든 것.**
+- **파일 ID(D5)**:
+  - `fsops::look_at`: 경로를 `\??\C:\…` 한 번으로 열고(속성 읽기, 전부 공유) 끝의 링크는 따라가지 않는다.
+  - `walk_phase`가 정리 뒤 막히지 않은 폴더·파일 행과, 막히지 않은 Temp 가상 행의 구성원을 병렬로 연다. 결과는 `ScanResult.file_ids`(행 id → `FileId`)와 `TempMembers.file_ids`.
+  - 행이 열리지 않거나, 링크가 되었거나, 폴더·파일 종류가 바뀌었으면 `Blocked::Unidentified`("확인 불가")로 막는다. 그 바이트는 열의 "선택 불가"로 옮긴다(`tree::block_rows`).
+  - 걸린 시간은 `ScanSummary.file_id_ms`와 스캔 로그의 `file_id_ms=`.
+- **`repo_inside`(Q3)**:
+  - 순회의 `git_below: bool`을 `git_at: Option<PathBuf>`(`.git`이 있는 가장 얕은 폴더)로 바꿨다.
+  - 정리 단계에서, `repo_root`도 `contains_repo`도 아닌 폴더 행에 `git_at`이 있으면 `repo_inside`를 붙인다. 판정은 바꾸지 않는다.
+- **선택**:
+  - 자동 체크와 묶음 누름은 `repo_inside` 행을 건너뛴다. 묶음 줄에 "따로 확인 필요 K개"(`GroupView.review`)를 보인다.
+  - 묶음에 남은 것이 그런 행뿐이면 `Refusal::GroupNeedsReview{count}`로 거부한다.
+  - 직접 누르면 강한 경고를 거쳐 고를 수 있다. `warningFor`가 `strong`을 돌려주고, 모달은 "안에 git 저장소가 있습니다: <위치>"를 보인다.
+- **`get_selection` 세대**: `selection::shown`이 `{generation, view}`(`ShownSelection`)를 돌려준다.
+- **`ScanResult::snapshot(id)`**: `targets`와 같은 대상에 `ItemSnapshot`, 파일 ID, 스캔 때 크기를 붙인다.
+  - 폴더·파일 행: 판정의 보호 정보, `below_stop_folder: false`.
+  - Temp 구성원: 구성원의 `is_dir`, `below_stop_folder: true`.
+- **`Blocked::Quarantined`**: `ScanResult::mark_quarantined`과 함께 만들었다. T4가 쓴다.
+- **D6**:
+  - `ScanSession::begin_job()`이 `JobGuard`를 돌려준다. 작업 중에는 `try_begin`이 "격리 작업 중입니다"로, 선택 변경(누름, 묶음 누름, [미리 고른 것 해제])이 `Refusal::JobRunning`으로 거부된다.
+  - 작업 플래그는 선택 잠금 아래에서 세우고, 선택 변경도 같은 잠금 아래에서 플래그를 본다. 순회 중에는 작업 시작을 거부한다.
+
+**계획과 달라진 것.**
+- **`repo_inside`의 값**: "가장 가까운 패키지 이름" 대신, 행에서 `.git`이 있는 폴더까지의 상대 경로다(`pkg`, `node_modules\dep`; 행 자신이면 행 이름).
+- **`repo_inside`가 붙는 행**: 안전 규칙 폴더 행만이 아니라, 판정이 저장소를 보지 못한 모든 폴더 행이다(그 위의 일반 폴더도 포함). 일반 폴더는 대개 이미 "모름"으로 막혀 있어 화면 차이는 없다.
+- **`get_selection` 세대**: `SelectionView`에 `generation` 필드를 넣지 않았다. 이벤트는 세대를 뷰 옆에 이미 싣는다(`ScanEvent`의 flatten). 뷰에도 넣으면 JSON 키가 겹친다. 그래서 커맨드 응답만 `{generation, view}`로 바꿨다. 화면의 `ShownSelection`과 같은 모양이다.
+- **Temp 구성원의 ID 실패**: 행 전체를 막지 않고 그 구성원만 ID 없이 둔다. 격리는 그 구성원을 건너뛴다(T4). Temp에는 쓰는 중인 파일이 흔해서, 행 전체를 막으면 Temp를 거의 고를 수 없다.
+- **작업 시작 때의 선택 계산**: 멈추거나 취소하는 일은 T4 관문이 맡는다. 관문은 계산 중인 행이 없을 때만 시작한다.
+
+**비용.** `bench-node-modules-3000`(릴리스 빌드, 3회): 행 3002개 중 3000개를 열어 44~51ms. 순회 약 515ms의 약 9%다. T9에서 실제 PC로 다시 잰다(`m4_t3_bench_file_id_cost`, `--ignored`).
+
+**테스트.**
+- 스캔(`scan::tests::m4_t3`): `repo_inside` 위치·가장 얕은 것·워크트리 `.git` 파일·저장소 폴더는 없음, 선택할 수 있는 행마다 ID(막힌 행은 열지 않음), `snapshot`, `mark_quarantined`, Temp 구성원 ID·종류, 링크·종류 바뀜·없음은 ID 없음, `block_rows`는 바이트를 한 번만 옮김.
+- `look_at`(`fsops_tests`): 사슬로 연 것과 같은 ID, 정션은 따라가지 않음, 드라이브 루트, `\\?\` 경로, 잘못된 경로.
+- 선택(`selection::tests::m4_t3`): 자동 체크·묶음 누름에서 빠짐과 직접 누르기, 저장소 행뿐인 묶음 거부, 작업 중 거부(누름·묶음·해제·새 스캔)와 순회 중 작업 거부, `shown`의 세대.
+- 화면: `warningFor`, 묶음 줄, 거부 문구, 모달 문구.
 
 ## Eng 리뷰 (2026-12-28)
 

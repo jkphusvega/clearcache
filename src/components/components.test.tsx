@@ -298,7 +298,7 @@ describe("selection (T12)", () => {
       { id: 1, state: { kind: "selected" }, auto: true },
       { id: 3, state: { kind: "queued", position: 1 }, auto: false },
     ],
-    groups: [{ id: 0, check: "some", checked: 1, calculating: 1, selectable: 1, blocked: [] }],
+    groups: [{ id: 0, check: "some", checked: 1, calculating: 1, selectable: 1, blocked: [], review: 0 }],
     total: { exclusive_bytes: 200, unverified_bytes: 0, selected: 1, calculating: 1, status: "exact" },
     auto_notice: true,
   });
@@ -357,7 +357,7 @@ describe("selection (T12)", () => {
 describe("WarningModal (3A, 6A)", () => {
   const node = makeNode({ id: 5, name: "Downloads", path: "C:\\Users\\me\\Downloads", tree_bytes: 2 * GIB, verdict: makeVerdict({ grade: "user_data", source: "rule", reason: "내려받은 파일" }) });
 
-  function Harness({ kind, onConfirm }: { kind: "normal" | "strong"; onConfirm: (d: boolean) => void }) {
+  function Harness({ kind, onConfirm, shown = node }: { kind: "normal" | "strong"; onConfirm: (d: boolean) => void; shown?: FlatNode }) {
     const [open, setOpen] = useState(false);
     return (
       <>
@@ -366,7 +366,7 @@ describe("WarningModal (3A, 6A)", () => {
         </button>
         {open && (
           <WarningModal
-            node={node}
+            node={shown}
             kind={kind}
             rulesFailed={false}
             onCancel={() => setOpen(false)}
@@ -433,5 +433,21 @@ describe("WarningModal (3A, 6A)", () => {
     await user.click(screen.getByLabelText("이 폴더 안의 파일을 직접 확인했습니다"));
     await user.click(select);
     expect(onConfirm).toHaveBeenCalledWith(false);
+  });
+
+  it("strong for a git repository inside a rule folder names where it is (Q3)", async () => {
+    const user = userEvent.setup();
+    const nm = makeNode({
+      id: 6,
+      name: "node_modules",
+      path: "C:\\Users\\me\\app\\node_modules",
+      verdict: makeVerdict({ grade: "safe", source: "rule" }),
+      repo_inside: "pkg",
+    });
+    render(<Harness kind="strong" onConfirm={vi.fn()} shown={nm} />);
+    await user.click(screen.getByRole("button", { name: "열기" }));
+    expect(screen.getByText("안에 git 저장소가 있습니다: pkg")).toBeTruthy();
+    expect(screen.getByRole("heading").textContent).toBe("안에 git 저장소가 있는 폴더입니다");
+    expect((screen.getByRole("button", { name: "선택" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

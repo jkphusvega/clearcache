@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use super::walk::Member;
 use super::{FlatNode, GIB};
 use crate::core::protect::{CanonPath, ProtectContext, Protection, Protections, Reason, Stop};
+use crate::core::quarantine::fsops::FileId;
 use crate::core::rules::pattern::RuleMatcher;
 use crate::core::rules::{
     judge, personal_folder, Action, Category, Depth, Facts, Fixed, TargetMode, Verdict,
@@ -75,6 +76,11 @@ pub enum Blocked {
     /// The built-in rules failed to load: "app uninstall only" and "Temp: old items only"
     /// live in the rules, so without them nothing is selectable (audit C-2, fail closed).
     RulesUnavailable,
+    /// The item could not be opened after the scan to record which object it is (M4 eng
+    /// review D5, "확인 불가"): the move right before quarantine has nothing to compare with.
+    Unidentified,
+    /// Moved to quarantine in this scan (M4 T4).
+    Quarantined,
 }
 
 /// What the "선택 불가" chip groups by (D24).
@@ -137,6 +143,12 @@ pub struct TempMembers {
     /// Each member's bytes at scan time, aligned with `paths` (D23: a member gone by the time
     /// accounting runs leaves these bytes as unverified).
     pub bytes: Vec<u64>,
+    /// Aligned with `paths`: a folder, not a file.
+    pub is_dir: Vec<bool>,
+    /// Aligned with `paths`: which object each member was right after the scan (M4 eng review
+    /// D5). `None` until recorded, or when the member could not be opened: quarantine then
+    /// skips that member rather than the whole row (a Temp file in use is common).
+    pub file_ids: Vec<Option<FileId>>,
 }
 
 /// What the walk knew about each flattened node, aligned with the node list by id.
@@ -152,6 +164,8 @@ pub struct NodeFacts {
     pub members: Vec<Member>,
     pub direct_entries: u32,
     pub pinned: bool,
+    /// The shallowest folder holding a `.git`, this one or below, stopping rule folders included.
+    pub git_at: Option<PathBuf>,
 }
 
 pub struct TidyInput<'a> {
@@ -261,6 +275,19 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         }
     }
 
+    // A `.git` the verdict did not see: below a stopping rule folder, where the walk does not
+    // look for repositories (Q3, a clone inside `node_modules`). Shown as a strong warning and
+    // kept out of auto-check and group presses.
+    for i in 0..n {
+        let f = &facts[i];
+        if f.repo_root || f.contains_repo || nodes[i].kind != NodeKind::Folder {
+            continue;
+        }
+        if let Some(at) = &f.git_at {
+            nodes[i].repo_inside = Some(repo_label(Path::new(&nodes[i].path), at, &nodes[i].name));
+        }
+    }
+
     // 2. Groups and what stays in the tree.
     let threshold = input.threshold;
     let mut by_rule: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -351,7 +378,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         node: FlatNode,
         parent: usize,
         first: bool,
-        members: Vec<(PathBuf, u64)>,
+        members: Vec<(PathBuf, u64, bool)>,
     }
     let mut extras: Vec<Extra> = Vec::new();
     for i in (0..n).filter(|i| retained[*i]) {
@@ -392,7 +419,10 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                     node: row,
                     parent: i,
                     first: true,
-                    members: old.iter().map(|m| (m.path.clone(), m.bytes)).collect(),
+                    members: old
+                        .iter()
+                        .map(|m| (m.path.clone(), m.bytes, m.is_dir))
+                        .collect(),
                 });
             }
             let remainder = nodes[i].tree_bytes.saturating_sub(old_bytes);
@@ -556,8 +586,10 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         .filter(|(_, x)| x.node.kind == NodeKind::Virtual)
         .map(|(e, x)| TempMembers {
             node_id: extra_new[e],
-            paths: x.members.iter().map(|(p, _)| p.clone()).collect(),
-            bytes: x.members.iter().map(|(_, b)| *b).collect(),
+            paths: x.members.iter().map(|(p, _, _)| p.clone()).collect(),
+            bytes: x.members.iter().map(|(_, b, _)| *b).collect(),
+            is_dir: x.members.iter().map(|(_, _, d)| *d).collect(),
+            file_ids: vec![None; x.members.len()],
         })
         .collect();
     Tidied {
@@ -606,6 +638,55 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
         category: None,
         blocked: Some(Blocked::NotJudged),
         item_count: Some(count as u32),
+        repo_inside: None,
+    }
+}
+
+/// Where the `.git` is, as the warning names it: its folder relative to the row, or the row's
+/// own name when the row holds it.
+fn repo_label(row: &Path, at: &Path, name: &str) -> String {
+    match at.strip_prefix(row) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.display().to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// Blocks rows after the totals were made, moving each end row's bytes into its column's
+/// blocked part (D24). A row already blocked keeps its first reason.
+pub fn block_rows(
+    nodes: &mut [FlatNode],
+    categories: &mut [CategoryTotal],
+    blocks: Vec<(u32, Blocked)>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    let mut has_child = vec![false; nodes.len()];
+    for x in nodes.iter() {
+        if let Some(p) = x.parent_id {
+            has_child[p as usize] = true;
+        }
+    }
+    for (id, reason) in blocks {
+        let Some(x) = nodes.get_mut(id as usize) else {
+            continue;
+        };
+        if x.blocked.is_some() {
+            continue;
+        }
+        if let (false, Some(cat)) = (has_child[id as usize], x.category) {
+            if let Some(total) = categories.iter_mut().find(|t| t.category == cat) {
+                let group = reason.group();
+                match total.blocked.iter_mut().find(|g| g.group == group) {
+                    Some(g) => g.bytes += x.tree_bytes,
+                    None => total.blocked.push(BlockedBytes {
+                        group,
+                        bytes: x.tree_bytes,
+                    }),
+                }
+            }
+        }
+        x.blocked = Some(reason);
     }
 }
 
@@ -633,9 +714,11 @@ fn blocked_for(
     }
     // `.git` and every row inside it (audit C-4, M-3): the judge made them explain-only.
     if v.action == Action::ExplainOnly
-        && Path::new(path)
-            .components()
-            .any(|c| c.as_os_str().to_str().is_some_and(|n| crate::core::paths::eq_ci(n, ".git")))
+        && Path::new(path).components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(|n| crate::core::paths::eq_ci(n, ".git"))
+        })
     {
         return Some(Blocked::RepoHistory);
     }

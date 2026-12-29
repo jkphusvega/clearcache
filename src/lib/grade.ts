@@ -186,6 +186,10 @@ export function blockedText(b: Blocked): string {
       return "저장소 기록(.git)은 따로 고를 수 없습니다. 저장소를 없애려면 저장소 폴더 전체를 고르세요";
     case "rules_unavailable":
       return "정리 규칙을 읽지 못해 고를 수 없습니다";
+    case "unidentified":
+      return "스캔 직후 이 항목을 열어 확인하지 못해 고를 수 없습니다. 다시 스캔하세요";
+    case "quarantined":
+      return "격리함으로 옮겼습니다";
   }
 }
 

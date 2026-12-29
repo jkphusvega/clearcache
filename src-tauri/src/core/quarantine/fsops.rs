@@ -428,6 +428,49 @@ pub fn hold_chain(dir: &Path) -> Result<Chain, FsError> {
     Ok(chain)
 }
 
+/// Which object `path` (a local drive path) is, read without following a link at its end
+/// and shared fully, so it never blocks another program. For the scan's record (M4 eng review
+/// D5); the folders on the way are not held, `hold_chain` does that right before a move.
+pub fn look_at(path: &Path) -> Result<Info, FsError> {
+    let bad = || FsError::BadName(path.display().to_string());
+    let mut comps = path.components();
+    let letter = match comps.next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(l) | Prefix::VerbatimDisk(l) => l,
+            _ => return Err(bad()),
+        },
+        _ => return Err(bad()),
+    };
+    if comps.next() != Some(Component::RootDir) {
+        return Err(bad());
+    }
+    let mut wide: Vec<u16> = format!(r"\??\{}:", letter as char).encode_utf16().collect();
+    for c in comps {
+        let Component::Normal(name) = c else {
+            return Err(bad());
+        };
+        wide.push(b'\\' as u16);
+        wide.extend(component(name)?);
+    }
+    // `\??\C:` alone is the volume, not its root folder.
+    if wide.ends_with(&[b':' as u16]) {
+        wide.push(b'\\' as u16);
+    }
+    if wide.len() > u16::MAX as usize / 2 {
+        return Err(bad());
+    }
+    let h = nt_open(
+        None,
+        &wide,
+        FILE_READ_ATTRIBUTES,
+        SHARE_ALL,
+        FILE_OPEN,
+        NTCREATEFILE_CREATE_OPTIONS(0),
+        None,
+    )?;
+    info(&h)
+}
+
 /// What an item is opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {

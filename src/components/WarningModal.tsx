@@ -3,7 +3,8 @@
 // - normal: "모름", or user data by a rule (e.g. Downloads). [취소] [선택] and "이번 스캔 동안
 //   다시 묻지 않기".
 // - strong: user data fixed by a safety rule (Documents, a repository root…). [선택] only after
-//   "이 폴더 안의 파일을 직접 확인했습니다"; asked every time.
+//   "이 폴더 안의 파일을 직접 확인했습니다"; asked every time. A rule folder with someone's git
+//   repository inside (Q3) gets this one too, naming where the repository is.
 // Focus starts on [취소], Tab stays inside, Esc is [취소], and focus goes back to the box that
 // opened it however the dialog closes.
 import { useEffect, useId, useRef, useState } from "react";
@@ -66,8 +67,13 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
   };
 
   const v = node.verdict;
+  const repo = node.repo_inside;
   const title =
-    kind === "strong" || v?.grade === "user_data" ? "사용자 데이터로 판정된 폴더입니다" : "ClearCache가 판단하지 못한 폴더입니다";
+    repo != null
+      ? "안에 git 저장소가 있는 폴더입니다"
+      : kind === "strong" || v?.grade === "user_data"
+        ? "사용자 데이터로 판정된 폴더입니다"
+        : "ClearCache가 판단하지 못한 폴더입니다";
   const exts = node.top_exts.map((e) => `${e.ext} ${formatBytes(e.bytes)}`).join(", ");
   const canSelect = kind === "normal" || confirmed;
 
@@ -83,7 +89,7 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
       >
         {kind === "strong" && (
           <p className="mb-2 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-xs font-medium text-warn-fg">
-            사용자 데이터로 고정된 폴더입니다
+            {repo != null ? `안에 git 저장소가 있습니다: ${repo}` : "사용자 데이터로 고정된 폴더입니다"}
           </p>
         )}
         <h2 id={titleId} className="text-base font-semibold">

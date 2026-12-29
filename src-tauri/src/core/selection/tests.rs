@@ -746,7 +746,10 @@ mod audit_m3b {
                 if let EventBody::Selection(v) = e.body {
                     let w = *self.watch.lock().unwrap();
                     if let Some(id) = w {
-                        if v.rows.iter().any(|r| r.id == id && r.state == RowState::Selected) {
+                        if v.rows
+                            .iter()
+                            .any(|r| r.id == id && r.state == RowState::Selected)
+                        {
                             *self.watch.lock().unwrap() = None;
                             std::thread::sleep(Duration::from_millis(600));
                         }
@@ -876,7 +879,11 @@ mod audit_m3b {
         let root = dir.path().join("root");
         files(&root.join("a"), 2);
         files(&root.join("b"), 2);
-        fs::hard_link(root.join("a").join("f0.bin"), root.join("b").join("link.bin")).unwrap();
+        fs::hard_link(
+            root.join("a").join("f0.bin"),
+            root.join("b").join("link.bin"),
+        )
+        .unwrap();
         let fx = scan(dir, options(real(), false, false));
         let (a, b) = (fx.at("a"), fx.at("b"));
         fx.toggle(a).unwrap();
@@ -889,5 +896,122 @@ mod audit_m3b {
         let v = fx.idle();
         assert!(fx.ran().contains(&Ran::Recount));
         assert_eq!(v.total.status, TotalStatus::Failed);
+    }
+}
+
+// M4 T3 (docs/plans/m4-quarantine.md): Q3 rows with a repository inside, D6 job refusals,
+// and the generation on the view.
+mod m4_t3 {
+    use super::*;
+    use crate::core::session::JOB_RUNNING;
+
+    /// A clone of someone's repository inside `node_modules` (Q3).
+    fn clone(proj: &Path) {
+        let pkg = proj.join(r"node_modules\pkg");
+        fs::create_dir_all(pkg.join(".git")).unwrap();
+        write_file(&pkg.join("index.js"), 10);
+    }
+
+    /// Q3: auto-check and group presses leave a row with a repository inside unchecked and
+    /// count it as "따로 확인 필요"; a press of its own checks it.
+    #[test]
+    fn m4_t3_repo_inside_is_left_to_its_own_press() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        for p in ["a", "b", "c"] {
+            nm(&root.join(p), 2);
+        }
+        clone(&root.join("a"));
+        let fx = scan(dir, options(real(), true, true));
+        let (na, nb, nc) = (
+            fx.at(r"a\node_modules"),
+            fx.at(r"b\node_modules"),
+            fx.at(r"c\node_modules"),
+        );
+        let shown = shown(&fx.session).unwrap();
+        assert_eq!(shown.generation, fx.gen);
+        let v = shown.view;
+        let autos: Vec<u32> = v.rows.iter().filter(|r| r.auto).map(|r| r.id).collect();
+        assert!(!autos.contains(&na), "{autos:?}");
+        assert!(autos.contains(&nb) && autos.contains(&nc), "{autos:?}");
+        let gid = fx.group_of(na);
+        let group = |v: &SelectionView| {
+            let g = v.groups.iter().find(|g| g.id == gid).unwrap();
+            (g.checked, g.selectable, g.review)
+        };
+        assert_eq!(group(&v), (2, 0, 1));
+
+        // Nothing left a group press may check: it unchecks the two, then checks them again.
+        let v = toggle_group(&fx.session, fx.gen, gid).unwrap();
+        assert_eq!(group(&v), (0, 2, 1));
+        let v = toggle_group(&fx.session, fx.gen, gid).unwrap();
+        assert_eq!(group(&v), (2, 0, 1));
+        assert_eq!(fx.state(na), None);
+
+        let v = fx.toggle(na).unwrap();
+        assert!(fx.state(na).is_some());
+        assert_eq!(group(&v), (3, 0, 0));
+    }
+
+    /// Q3: a group whose every member holds a repository is refused with that count.
+    #[test]
+    fn m4_t3_group_of_clones_needs_review() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        for p in ["a", "b"] {
+            nm(&root.join(p), 1);
+            clone(&root.join(p));
+        }
+        let fx = scan(dir, options(real(), true, true));
+        assert!(view(&fx.session).unwrap().rows.is_empty());
+        let gid = fx.group_of(fx.at(r"a\node_modules"));
+        assert_eq!(
+            toggle_group(&fx.session, fx.gen, gid),
+            Err(Refusal::GroupNeedsReview { count: 2 })
+        );
+    }
+
+    /// D6: while a quarantine job runs, presses, group presses, [미리 고른 것 해제] and a new
+    /// scan are refused and change nothing; a walk refuses a job.
+    #[test]
+    fn m4_t3_job_refuses_scan_and_selection_changes() {
+        let dir = fixture();
+        let root = dir.path().join("root");
+        nm(&root.join("a"), 1);
+        nm(&root.join("b"), 1);
+        files(&root.join("plain"), 2);
+        let fx = scan(dir, options(real(), true, true));
+        let plain = fx.at("plain");
+        let gid = fx.group_of(fx.at(r"a\node_modules"));
+        let before = view(&fx.session).unwrap().rows;
+
+        let job = fx.session.begin_job().unwrap();
+        assert!(fx.session.job_running());
+        assert!(fx.session.begin_job().is_err(), "one job at a time");
+        assert_eq!(fx.toggle(plain), Err(Refusal::JobRunning));
+        assert_eq!(
+            press_row(&fx.session, fx.gen, plain, false),
+            Err(Refusal::JobRunning)
+        );
+        assert_eq!(
+            toggle_group(&fx.session, fx.gen, gid),
+            Err(Refusal::JobRunning)
+        );
+        assert_eq!(clear_auto(&fx.session, fx.gen), Err(Refusal::JobRunning));
+        assert_eq!(
+            fx.session.try_begin(None).err().as_deref(),
+            Some(JOB_RUNNING)
+        );
+        assert_eq!(view(&fx.session).unwrap().rows, before);
+        assert!(!fx.session.is_walking());
+
+        drop(job);
+        assert!(!fx.session.job_running());
+        fx.toggle(plain).unwrap();
+        let walk = fx.session.try_begin(None).unwrap();
+        assert!(fx.session.begin_job().is_err(), "a walk runs");
+        assert!(!fx.session.job_running());
+        drop(walk);
+        assert!(fx.session.begin_job().is_ok());
     }
 }

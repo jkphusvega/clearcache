@@ -79,7 +79,11 @@ export type Blocked =
   | { kind: "small_items" }
   | { kind: "not_judged" }
   | { kind: "rules_unavailable" }
-  | { kind: "repo_history" };
+  | { kind: "repo_history" }
+  /** Could not be opened right after the scan to record which object it is (M4 D5). */
+  | { kind: "unidentified" }
+  /** Moved to quarantine in this scan. */
+  | { kind: "quarantined" };
 
 export type BlockedGroup = "protected" | "sync_detection_failed" | "read_only" | "other";
 
@@ -146,6 +150,9 @@ export interface FlatNode {
   blocked: Blocked | null;
   /** Rest and virtual rows: how many items they stand for. */
   item_count: number | null;
+  /** A `.git` below this folder that the verdict did not see (Q3): where, relative to the row.
+   * Never auto-checked or group-pressed; a press of its own goes through the strong warning. */
+  repo_inside: string | null;
 }
 
 export interface SourceResult {
@@ -171,6 +178,8 @@ export interface ScanSummary {
   files: number;
   elapsed_ms: number;
   accounting_ms: number | null;
+  /** Time spent recording which object each selectable row is (M4 D5). */
+  file_id_ms: number;
   accounting_status: PhaseStatus;
   skipped_count: number;
   cloud_only_files: number;
@@ -241,6 +250,8 @@ export interface GroupView {
   calculating: number;
   selectable: number;
   blocked: GroupBlock[];
+  /** Members a group press leaves out: a git repository is inside (Q3, "따로 확인 필요"). */
+  review: number;
 }
 
 export interface TotalView {
@@ -272,7 +283,11 @@ export type Refusal =
   | { kind: "parent_selected" }
   | { kind: "group_blocked"; reasons: GroupBlock[] }
   /** The screen showed the row in another state than it is now (audit M-2). */
-  | { kind: "changed" };
+  | { kind: "changed" }
+  /** A quarantine, restore or purge job runs (M4 D6). */
+  | { kind: "job_running" }
+  /** Nothing a group press may check, but `count` members hold a git repository (Q3). */
+  | { kind: "group_needs_review"; count: number };
 
 /** Every event carries the scan generation it belongs to (eng review D4). */
 export type ScanEvent = { generation: number } & (

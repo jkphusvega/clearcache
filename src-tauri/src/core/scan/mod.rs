@@ -9,13 +9,15 @@ pub mod tree;
 pub mod walk;
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::core::accounting::{self, AccountingUpdate, FileOpener, OnUnreadable, Scope, ScopeNode};
 use crate::core::paths;
-use crate::core::protect::{CanonPath, ProtectContext, Unresolved};
+use crate::core::protect::{CanonPath, ItemSnapshot, ProtectContext, Unresolved};
+use crate::core::quarantine::fsops::{self, FileId};
 use crate::core::rules::pattern::RuleMatcher;
 use crate::core::rules::source::{self as rule_source, BuiltinRules};
 use crate::core::rules::{Category, Verdict};
@@ -101,6 +103,10 @@ pub struct FlatNode {
     pub blocked: Option<tree::Blocked>,
     /// Rest and virtual rows: how many items they stand for.
     pub item_count: Option<u32>,
+    /// A `.git` below this folder that the verdict did not see (below a stopping rule folder,
+    /// Q3): where it is, relative to the row. Kept out of auto-check and group presses, and
+    /// checked only through the strong warning.
+    pub repo_inside: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -124,6 +130,8 @@ pub struct ScanSummary {
     pub files: u64,
     pub elapsed_ms: u64,
     pub accounting_ms: Option<u64>,
+    /// Time spent recording which object each selectable row is (M4 eng review D5).
+    pub file_id_ms: u64,
     pub accounting_status: PhaseStatus,
     pub skipped_count: u64,
     pub cloud_only_files: u64,
@@ -150,6 +158,20 @@ pub struct ScanResult {
     pub temp_members: Vec<tree::TempMembers>,
     /// First `walk::SKIPPED_KEEP` entries; the full count is `summary.skipped_count`.
     pub skipped: Vec<Skipped>,
+    /// Which object each selectable folder or file row was right after the scan (M4 eng review
+    /// D5), by row id. Quarantine compares it with what it opens.
+    #[serde(skip)]
+    pub file_ids: HashMap<u32, FileId>,
+}
+
+/// One item an operation on a row acts on, with what the scan knew about it.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub path: PathBuf,
+    pub snap: ItemSnapshot,
+    /// `None`: not recorded (a Temp member that could not be opened); quarantine skips it.
+    pub file_id: Option<FileId>,
+    pub scan_bytes: u64,
 }
 
 /// Everything a scan needs, derived from the target and the environment.
@@ -330,6 +352,12 @@ pub fn walk_phase(
         )
     });
     let mut nodes = tidied.nodes;
+    let mut categories = tidied.categories;
+    let mut temp_members = tidied.temp_members;
+    let id_started = Instant::now();
+    let file_ids =
+        pool().install(|| record_file_ids(&mut nodes, &mut categories, &mut temp_members));
+    let file_id_ms = id_started.elapsed().as_millis() as u64;
     let plan = plan_accounting(&mut nodes, cfg, sync);
     let root = &nodes[0];
     let total = root.logical_bytes.unwrap_or(0);
@@ -342,6 +370,7 @@ pub fn walk_phase(
         files: root.files.unwrap_or(0),
         elapsed_ms,
         accounting_ms: None,
+        file_id_ms,
         accounting_status: if plan.scopes.is_empty() {
             PhaseStatus::NotNeeded
         } else {
@@ -352,7 +381,7 @@ pub fn walk_phase(
         drive_used_bytes: cfg.drive_used_bytes,
         unaccounted_bytes: cfg.drive_used_bytes.map(|u| unaccounted_bytes(u, total)),
         sync_root_detection: sync.clone(),
-        categories: tidied.categories,
+        categories,
         rules_failed: cfg.rules_failed.clone(),
         protection_unresolved: protect
             .as_ref()
@@ -365,11 +394,72 @@ pub fn walk_phase(
             summary,
             nodes,
             groups: tidied.groups,
-            temp_members: tidied.temp_members,
+            temp_members,
             skipped: out.skipped,
+            file_ids,
         },
         plan,
     ))
+}
+
+/// Opens every selectable folder or file row, and every member of a selectable Temp virtual
+/// row, to record which object it is (M4 eng review D5). A row that cannot be opened, or that is
+/// now a link or the other kind, is blocked as "확인 불가"; a Temp member that cannot is left
+/// without an id and skipped by quarantine. Blocked rows are not opened (sync roots, cloud).
+fn record_file_ids(
+    nodes: &mut [FlatNode],
+    categories: &mut [tree::CategoryTotal],
+    temp: &mut [tree::TempMembers],
+) -> HashMap<u32, FileId> {
+    use rayon::prelude::*;
+    let rows: Vec<(u32, PathBuf, bool)> = nodes
+        .iter()
+        .filter(|n| n.blocked.is_none())
+        .filter(|n| matches!(n.kind, tree::NodeKind::Folder | tree::NodeKind::File))
+        .map(|n| {
+            (
+                n.id,
+                PathBuf::from(&n.path),
+                n.kind == tree::NodeKind::Folder,
+            )
+        })
+        .collect();
+    let looked: Vec<(u32, Option<FileId>)> = rows
+        .par_iter()
+        .map(|(id, path, is_dir)| (*id, identify(path, *is_dir)))
+        .collect();
+    let mut ids = HashMap::new();
+    let mut blocks = Vec::new();
+    for (id, fid) in looked {
+        match fid {
+            Some(f) => {
+                ids.insert(id, f);
+            }
+            None => blocks.push((id, tree::Blocked::Unidentified)),
+        }
+    }
+    tree::block_rows(nodes, categories, blocks);
+    for t in temp.iter_mut() {
+        if nodes
+            .get(t.node_id as usize)
+            .is_none_or(|n| n.blocked.is_some())
+        {
+            continue;
+        }
+        t.file_ids = t
+            .paths
+            .par_iter()
+            .zip(t.is_dir.par_iter())
+            .map(|(p, d)| identify(p, *d))
+            .collect();
+    }
+    ids
+}
+
+/// The object at `path` if it is still a plain folder (`is_dir`) or file, not a link.
+fn identify(path: &Path, is_dir: bool) -> Option<FileId> {
+    let info = fsops::look_at(path).ok()?;
+    (!info.is_reparse() && info.is_dir == is_dir).then_some(info.id)
 }
 
 /// Phase 2. Returns whether it completed (false = cancelled).
@@ -420,6 +510,60 @@ impl ScanResult {
                 scan_bytes: bytes.get(i).copied().unwrap_or(0),
             })
             .collect())
+    }
+
+    /// `targets` with what the scan knew about each item, for the re-check right before a
+    /// move (`check_item`, M4 design 3): the same facts selection used, never rebuilt from the
+    /// screen (eng review scope check 2).
+    pub fn snapshot(&self, id: u32) -> Result<Vec<Target>, tree::NoTarget> {
+        let roots = self.roots(id)?;
+        let x = &self.nodes[id as usize];
+        if x.kind == tree::NodeKind::Virtual {
+            let t = self
+                .temp_members
+                .iter()
+                .find(|t| t.node_id == id)
+                .ok_or(tree::NoTarget::NoMembers)?;
+            return Ok(roots
+                .into_iter()
+                .enumerate()
+                .map(|(i, r)| Target {
+                    path: r.path,
+                    snap: ItemSnapshot {
+                        is_dir: t.is_dir.get(i).copied().unwrap_or(false),
+                        protection: Default::default(),
+                        below_stop_folder: true,
+                    },
+                    file_id: t.file_ids.get(i).copied().flatten(),
+                    scan_bytes: r.scan_bytes,
+                })
+                .collect());
+        }
+        let protection = x
+            .verdict
+            .as_ref()
+            .map(|v| v.protections.clone())
+            .unwrap_or_default();
+        Ok(roots
+            .into_iter()
+            .map(|r| Target {
+                path: r.path,
+                snap: ItemSnapshot {
+                    is_dir: x.kind == tree::NodeKind::Folder,
+                    protection: protection.clone(),
+                    below_stop_folder: false,
+                },
+                file_id: self.file_ids.get(&id).copied(),
+                scan_bytes: r.scan_bytes,
+            })
+            .collect())
+    }
+
+    /// Row `id` went to quarantine: it cannot be selected again in this scan.
+    pub fn mark_quarantined(&mut self, id: u32) {
+        if let Some(n) = self.nodes.get_mut(id as usize) {
+            n.blocked = Some(tree::Blocked::Quarantined);
+        }
     }
 
     pub fn apply(&mut self, u: &AccountingUpdate) {
@@ -504,6 +648,7 @@ fn flatten(
         members: std::mem::take(&mut n.members),
         direct_entries: n.direct_entries,
         pinned: n.pinned,
+        git_at: n.git_at.take(),
     });
     let mut exts: Vec<_> = n.exts.drain().collect();
     exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -547,6 +692,7 @@ fn flatten(
         category: None,
         blocked: None,
         item_count: None,
+        repo_inside: None,
     });
     n.children.sort_by(|a, b| {
         b.logical
@@ -652,12 +798,13 @@ pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
         })
         .collect();
     format!(
-        "ts={ts} target={} root=\"{}\" bytes={} files={} walk_ms={} accounting={:?} accounting_ms={} skipped={} cloud_only={} sync=[{}]\n",
+        "ts={ts} target={} root=\"{}\" bytes={} files={} walk_ms={} file_id_ms={} accounting={:?} accounting_ms={} skipped={} cloud_only={} sync=[{}]\n",
         s.target_id,
         s.root_display,
         s.total_logical_bytes,
         s.files,
         s.elapsed_ms,
+        s.file_id_ms,
         s.accounting_status,
         s.accounting_ms.map(|m| m.to_string()).unwrap_or_else(|| "-".into()),
         s.skipped_count,

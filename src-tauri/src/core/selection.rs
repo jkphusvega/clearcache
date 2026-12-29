@@ -110,6 +110,13 @@ pub enum Refusal {
     /// its view was behind. Refused so a check never skips the warning dialog the screen would
     /// have shown (audit M-2); the current view is sent again.
     Changed,
+    /// A quarantine, restore or purge job runs (M4 eng review D6).
+    JobRunning,
+    /// Nothing in the group can be checked by a group press, but `count` members hold a git
+    /// repository (Q3): each is checked on its own, through the strong warning.
+    GroupNeedsReview {
+        count: u32,
+    },
 }
 
 /// Why a group member cannot be selected now.
@@ -146,6 +153,9 @@ pub struct GroupView {
     pub selectable: u32,
     /// Members that cannot be selected now, by reason ("K개 선택 불가").
     pub blocked: Vec<GroupBlock>,
+    /// Members a group press leaves out because a git repository is inside (Q3, "따로 확인
+    /// 필요 K개"); each can be checked on its own.
+    pub review: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -202,6 +212,8 @@ struct Info {
     roots: Result<Vec<Root>, NoTarget>,
     /// Checked right after the scan: a built-in rule's "안전" verdict (3B).
     default_checked: bool,
+    /// A git repository is inside (Q3): never checked automatically or by a group press.
+    repo_inside: bool,
 }
 
 enum JobTarget {
@@ -307,6 +319,7 @@ impl Selection {
                     .verdict
                     .as_ref()
                     .is_some_and(|v| v.source == VerdictSource::Rule && v.grade == Grade::Safe),
+                repo_inside: n.repo_inside.is_some(),
             })
             .collect();
         Selection {
@@ -661,7 +674,7 @@ impl Selection {
     }
 
     fn group_view(&self, id: u32, members: &[u32]) -> GroupView {
-        let (mut checked, mut calculating, mut selectable) = (0, 0, 0);
+        let (mut checked, mut calculating, mut selectable, mut review) = (0, 0, 0, 0);
         let mut blocked: Vec<GroupBlock> = Vec::new();
         for m in members {
             if self.active(*m) {
@@ -672,6 +685,7 @@ impl Selection {
                 continue;
             }
             match self.member_block(*m) {
+                None if self.info[*m as usize].repo_inside => review += 1,
                 None => selectable += 1,
                 Some(reason) => match blocked.iter_mut().find(|b| b.reason == reason) {
                     Some(b) => b.count += 1,
@@ -694,6 +708,7 @@ impl Selection {
             calculating,
             selectable,
             blocked,
+            review,
         }
     }
 }
@@ -732,7 +747,8 @@ pub fn start(session: &Arc<ScanSession>, generation: u64, o: StartOptions) {
     };
     if auto_check {
         for id in 0..sel.info.len() as u32 {
-            if sel.info[id as usize].default_checked && sel.check_selectable(id).is_ok() {
+            let info = &sel.info[id as usize];
+            if info.default_checked && !info.repo_inside && sel.check_selectable(id).is_ok() {
                 sel.add(session, id, Tier::Auto, true);
             }
         }
@@ -778,6 +794,10 @@ fn change<T>(
             None if session.generation() != generation => return Err(Refusal::StaleGeneration),
             None => return Err(Refusal::NoScan),
         };
+        // Under the selection lock, where `ScanSession::begin_job` sets the flag (D6).
+        if session.job_running() {
+            return Err(Refusal::JobRunning);
+        }
         f(sel, session)?;
         sel.refresh_total(session);
         (sel.view(), claim_worker(sel))
@@ -858,12 +878,16 @@ pub fn toggle_group(
             .ok_or(Refusal::NoSuchRow)?;
         let v = sel.group_view(group_id, &members);
         if v.checked == 0 && v.selectable == 0 {
+            if v.review > 0 {
+                return Err(Refusal::GroupNeedsReview { count: v.review });
+            }
             return Err(Refusal::GroupBlocked { reasons: v.blocked });
         }
         sel.auto_notice = false;
         if v.selectable > 0 {
             for m in members {
-                if !sel.active(m) && sel.check_selectable(m).is_ok() {
+                let review = sel.info[m as usize].repo_inside;
+                if !sel.active(m) && !review && sel.check_selectable(m).is_ok() {
                     sel.add(s, m, Tier::Group, false);
                 }
             }
@@ -897,6 +921,26 @@ pub fn clear_auto(session: &Arc<ScanSession>, generation: u64) -> Result<Selecti
 
 pub fn view(session: &ScanSession) -> Option<SelectionView> {
     session.selection.lock().unwrap().as_mut().map(|s| s.view())
+}
+
+/// `get_selection`'s reply: the view with the scan it belongs to (M3b audit note 2, D4), as
+/// the screen keeps it (`ShownSelection`). Events carry the generation beside the view already.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ShownSelection {
+    pub generation: u64,
+    pub view: SelectionView,
+}
+
+pub fn shown(session: &ScanSession) -> Option<ShownSelection> {
+    session
+        .selection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .map(|s| ShownSelection {
+            generation: s.generation,
+            view: s.view(),
+        })
 }
 
 /// Sends the current view again (after a `Changed` refusal).

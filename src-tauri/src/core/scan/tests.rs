@@ -491,6 +491,7 @@ fn scan_log_line_names_every_failed_sync_source() {
     let (r, _) = walk_phase(&cfg(fx.path()), &sync, &Progress::default()).unwrap();
     let line = scan_log_line(&r.summary, 42);
     assert!(line.starts_with("ts=42 target=test "), "{line}");
+    assert!(line.contains(" file_id_ms="), "M4 D5 cost: {line}");
     assert!(
         line.ends_with('\n') && line.matches('\n').count() == 1,
         "{line:?}"
@@ -2483,5 +2484,247 @@ mod audit_c {
         };
         assert_eq!(key(&ruled), key(&plain));
         assert_eq!(ruled.skipped.len(), plain.skipped.len());
+    }
+}
+
+// M4 T3: what the scan records for quarantine (docs/plans/m4-quarantine.md).
+mod m4_t3 {
+    use super::t5::rules_cfg;
+    use super::*;
+    use crate::core::quarantine::fsops;
+    use std::time::{Duration, SystemTime};
+    use tree::{Blocked, BlockedGroup, NoTarget, NodeKind};
+
+    fn run(c: &ScanConfig) -> ScanResult {
+        walk_phase(
+            c,
+            &SyncRootDetection::with_roots(Vec::new()),
+            &Progress::default(),
+        )
+        .expect("not cancelled")
+        .0
+    }
+
+    fn at<'a>(r: &'a ScanResult, path: &Path) -> &'a FlatNode {
+        r.nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Folder && Path::new(&n.path) == path)
+            .unwrap_or_else(|| panic!("no folder row {path:?}"))
+    }
+
+    /// A project in a git repository with a `node_modules` ("안전").
+    fn project(p: &Path) {
+        write_file(&p.join("package.json"), 2);
+        fs::create_dir_all(p.join(".git")).unwrap();
+        write_file(&p.join(r"node_modules\dep\index.js"), 300);
+    }
+
+    fn age(path: &Path) {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800); // 2020-01-01
+        let f = fs::OpenOptions::new()
+            .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(path)
+            .unwrap();
+        f.set_times(fs::FileTimes::new().set_created(old).set_modified(old))
+            .unwrap();
+    }
+
+    /// Q3: a `.git` below a stopping rule folder, where the walk does not look for
+    /// repositories, is named on the row (the shallowest one, relative to the row); the
+    /// verdict stays as it was. A folder whose own repository the verdict saw gets nothing.
+    #[test]
+    fn m4_t3_repo_inside_names_the_clone() {
+        let fx = fixture();
+        let root = fx.path().join("root");
+        for p in ["a", "b", "c"] {
+            project(&root.join(p));
+        }
+        fs::create_dir_all(root.join(r"a\node_modules\pkg\.git")).unwrap();
+        write_file(&root.join(r"c\node_modules\x\y\.git"), 10); // a worktree's `.git` file
+        fs::create_dir_all(root.join(r"c\node_modules\z\.git")).unwrap();
+        // No repository of its own: the plain folder above names the clone too.
+        write_file(&root.join(r"d\package.json"), 2);
+        write_file(&root.join(r"d\node_modules\dep\index.js"), 300);
+        fs::create_dir_all(root.join(r"d\node_modules\dep\.git")).unwrap();
+        let r = run(&rules_cfg(&root, &fx.path().join("home"), 1));
+
+        let a = at(&r, &root.join(r"a\node_modules"));
+        assert_eq!(a.repo_inside.as_deref(), Some("pkg"));
+        assert_eq!(a.blocked, None, "still selectable, through the warning");
+        assert_eq!(at(&r, &root.join(r"b\node_modules")).repo_inside, None);
+        assert_eq!(
+            at(&r, &root.join(r"c\node_modules")).repo_inside.as_deref(),
+            Some("z")
+        );
+        assert_eq!(at(&r, &root.join("a")).repo_inside, None, "a repository");
+        assert_eq!(
+            at(&r, &root.join("d")).repo_inside.as_deref(),
+            Some(r"node_modules\dep")
+        );
+        assert_eq!(r.nodes[0].repo_inside, None, "it holds repositories");
+    }
+
+    /// D5: every selectable folder or file row has the id of the object at its path; blocked
+    /// rows are not opened. `snapshot` gives the same facts selection used.
+    #[test]
+    fn m4_t3_file_ids_of_selectable_rows() {
+        let fx = fixture();
+        let root = fx.path().join("root");
+        project(&root.join("a"));
+        write_file(&root.join(r"keys\id.pfx"), 50);
+        write_file(&root.join("big.bin"), 64);
+        let r = run(&rules_cfg(&root, &fx.path().join("home"), 1));
+
+        let mut blocked = 0;
+        for n in &r.nodes {
+            let open = n.blocked.is_none() && matches!(n.kind, NodeKind::Folder | NodeKind::File);
+            match r.file_ids.get(&n.id) {
+                Some(id) => {
+                    assert!(open, "{}", n.path);
+                    assert_eq!(*id, fsops::look_at(Path::new(&n.path)).unwrap().id);
+                }
+                None => {
+                    assert!(!open, "{} has no id", n.path);
+                    blocked += 1;
+                }
+            }
+        }
+        assert!(blocked > 0);
+        assert!(r.summary.file_id_ms < 60_000);
+
+        let nm = at(&r, &root.join(r"a\node_modules")).clone();
+        let t = r.snapshot(nm.id).unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].path, root.join(r"a\node_modules"));
+        assert!(t[0].snap.is_dir && !t[0].snap.below_stop_folder);
+        assert!(t[0].snap.protection.is_empty());
+        assert_eq!(t[0].file_id, r.file_ids.get(&nm.id).copied());
+        assert_eq!(t[0].scan_bytes, nm.tree_bytes);
+        let keys = at(&r, &root.join("keys"));
+        assert!(matches!(
+            r.snapshot(keys.id),
+            Err(NoTarget::Blocked(Blocked::Protected { .. }))
+        ));
+
+        let mut r = r;
+        r.mark_quarantined(nm.id);
+        assert_eq!(
+            r.targets(nm.id),
+            Err(NoTarget::Blocked(Blocked::Quarantined))
+        );
+    }
+
+    /// D5: each Temp member has its id and kind; the virtual row's snapshot gives every member
+    /// as below a stopping rule folder.
+    #[test]
+    fn m4_t3_temp_members_have_ids() {
+        let fx = fixture();
+        let home = fx.path().join("home");
+        let temp = home.join(r"AppData\Local\Temp");
+        write_file(&temp.join("old.txt"), 100);
+        write_file(&temp.join(r"olddir\x.txt"), 100);
+        for p in ["old.txt", r"olddir\x.txt", "olddir"] {
+            age(&temp.join(p));
+        }
+        write_file(&temp.join("recent.log"), 100);
+        let r = run(&rules_cfg(fx.path(), &home, GIB));
+
+        let virt = r
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Virtual)
+            .expect("a virtual row");
+        assert_eq!(virt.blocked, None);
+        let mut t = r.snapshot(virt.id).unwrap();
+        t.sort_by(|a, b| a.path.cmp(&b.path));
+        let got: Vec<(PathBuf, bool, bool)> = t
+            .iter()
+            .map(|x| (x.path.clone(), x.snap.is_dir, x.snap.below_stop_folder))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (temp.join("old.txt"), false, true),
+                (temp.join("olddir"), true, true),
+            ]
+        );
+        for x in &t {
+            assert_eq!(x.file_id, Some(fsops::look_at(&x.path).unwrap().id));
+            assert!(x.scan_bytes > 0);
+        }
+    }
+
+    /// D5: a path that is now a link, the other kind, or gone gives no id.
+    #[test]
+    fn m4_t3_identify_refuses_links_kinds_and_missing() {
+        let fx = fixture();
+        let dir = fx.path().join("d");
+        write_file(&dir.join("f.txt"), 10);
+        junction(&fx.path().join("link"), &dir);
+        assert!(identify(&dir, true).is_some());
+        assert!(identify(&dir, false).is_none());
+        assert!(identify(&dir.join("f.txt"), false).is_some());
+        assert!(identify(&dir.join("f.txt"), true).is_none());
+        assert!(identify(&fx.path().join("link"), true).is_none());
+        assert!(identify(&fx.path().join("gone"), true).is_none());
+    }
+
+    /// D5 cost on the kept bench fixture (read only; T9 measures it again). Run with
+    /// `cargo test --lib m4_t3_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn m4_t3_bench_file_id_cost() {
+        let root = Path::new(r"C:\ClearCache_TestZone\bench-node-modules-3000");
+        if !root.is_dir() {
+            return;
+        }
+        for _ in 0..3 {
+            let r = run(&rules_cfg(root, root, GIB));
+            let members: usize = r.temp_members.iter().map(|t| t.paths.len()).sum();
+            println!(
+                "rows={} ids={} temp_members={} walk_ms={} file_id_ms={}",
+                r.nodes.len(),
+                r.file_ids.len(),
+                members,
+                r.summary.elapsed_ms,
+                r.summary.file_id_ms
+            );
+        }
+    }
+
+    /// A row blocked after the totals moves its bytes into its column's blocked part once (D24);
+    /// a second reason for the same row changes nothing.
+    #[test]
+    fn m4_t3_block_rows_moves_bytes_once() {
+        let fx = fixture();
+        let root = fx.path().join("root");
+        project(&root.join("a"));
+        let mut r = run(&rules_cfg(&root, &fx.path().join("home"), 1));
+        let nm = at(&r, &root.join(r"a\node_modules")).clone();
+        let other = |r: &ScanResult| -> u64 {
+            r.summary
+                .categories
+                .iter()
+                .find(|c| Some(c.category) == nm.category)
+                .unwrap()
+                .blocked
+                .iter()
+                .filter(|b| b.group == BlockedGroup::Other)
+                .map(|b| b.bytes)
+                .sum()
+        };
+        let before = other(&r);
+        tree::block_rows(
+            &mut r.nodes,
+            &mut r.summary.categories,
+            vec![
+                (nm.id, Blocked::Unidentified),
+                (nm.id, Blocked::Quarantined),
+            ],
+        );
+        assert_eq!(r.nodes[nm.id as usize].blocked, Some(Blocked::Unidentified));
+        assert_eq!(other(&r), before + nm.tree_bytes);
     }
 }

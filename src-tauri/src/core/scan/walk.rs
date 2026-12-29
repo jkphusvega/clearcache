@@ -79,9 +79,19 @@ pub struct TreeNode {
     pub direct_entries: u32,
     /// For a `contents_older_than` rule folder (Temp): each item directly inside (D10).
     pub members: Vec<Member>,
-    /// A `.git` is here or anywhere below, stopping rule folders included. Only Temp members
-    /// use it: `repo_root` is not looked for below a stopping rule folder.
-    pub git_below: bool,
+    /// The shallowest folder holding a `.git`, this one or any below, stopping rule folders
+    /// included. Temp members and rule folders use it (Q3: a clone inside `node_modules`):
+    /// `repo_root` is not looked for below a stopping rule folder.
+    pub git_at: Option<PathBuf>,
+}
+
+/// The shallower of two `.git` holders (fewer components; the first on a tie).
+fn shallower(a: Option<PathBuf>, b: &Option<PathBuf>) -> Option<PathBuf> {
+    match (a, b) {
+        (Some(a), Some(b)) if b.components().count() < a.components().count() => Some(b.clone()),
+        (Some(a), _) => Some(a),
+        (None, b) => b.clone(),
+    }
 }
 
 /// One item directly inside a `contents_older_than` rule folder.
@@ -91,6 +101,7 @@ pub struct Member {
     pub bytes: u64,
     /// max(creation, write) of the item and everything in it (D10).
     pub touch: u64,
+    pub is_dir: bool,
     /// Never part of the virtual row: it holds something protected or unreadable (D23), a
     /// `.git` (someone's clone) or a 1 GB mail store (T5 audit 2, 3).
     pub kept: bool,
@@ -372,7 +383,7 @@ fn walk_dir(
         }
         let is_git = paths::eq_ci(&ename, ".git");
         if is_git {
-            node.git_below = true;
+            node.git_at = Some(path.clone());
         }
         if !above.stopped && is_git {
             // A worktree or submodule has a `.git` file, a normal clone a folder.
@@ -395,6 +406,7 @@ fn walk_dir(
                         path: path.join(&os_name),
                         bytes: 0,
                         touch: touch(&meta),
+                        is_dir: false,
                         kept: true,
                     });
                 }
@@ -424,6 +436,7 @@ fn walk_dir(
                         path: path.join(&os_name),
                         bytes: size,
                         touch: touch(&meta),
+                        is_dir: false,
                         kept: protected.is_some() || is_git || (mail && size >= GIB),
                     });
                 }
@@ -551,7 +564,8 @@ fn walk_dir(
             path: c.path.clone(),
             bytes: c.logical.unwrap_or(0),
             touch: c.latest_touch,
-            kept: !c.protections.is_empty() || c.git_below || c.mail_bytes >= GIB,
+            is_dir: true,
+            kept: !c.protections.is_empty() || c.git_at.is_some() || c.mail_bytes >= GIB,
         }));
     }
     for c in &children {
@@ -560,7 +574,7 @@ fn walk_dir(
         node.latest_mtime = node.latest_mtime.max(c.latest_mtime);
         node.latest_touch = node.latest_touch.max(c.latest_touch);
         node.mail_bytes += c.mail_bytes;
-        node.git_below |= c.git_below;
+        node.git_at = shallower(node.git_at.take(), &c.git_at);
         node.skipped_descendants += c.skipped_descendants;
         node.contains_repo |= c.repo_root || c.contains_repo;
         node.keeps_rule_node |= c.rule.is_some() || c.keeps_rule_node;

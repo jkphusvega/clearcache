@@ -11,7 +11,7 @@ use crate::core::scan::progress::{ProgressSink, Reporter, ScanProgress};
 use crate::core::scan::{
     self, syncroots, PhaseStatus, ScanConfig, ScanResult, ScanSummary, DEFAULT_THRESHOLD,
 };
-use crate::core::selection::{self, Refusal, SelectionView, StartOptions};
+use crate::core::selection::{self, Refusal, SelectionView, ShownSelection, StartOptions};
 use crate::core::session::ScanSession;
 use crate::core::targets::{self, ScanTarget};
 
@@ -176,8 +176,8 @@ pub fn clear_auto_selection(
 }
 
 #[tauri::command]
-pub fn get_selection(session: State<'_, Arc<ScanSession>>) -> Option<SelectionView> {
-    selection::view(session.inner())
+pub fn get_selection(session: State<'_, Arc<ScanSession>>) -> Option<ShownSelection> {
+    selection::shown(session.inner())
 }
 
 #[tauri::command]

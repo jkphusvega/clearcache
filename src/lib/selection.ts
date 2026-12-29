@@ -109,6 +109,8 @@ export function boxState(nodes: FlatNode[], node: FlatNode, sel: SelectionIndex)
 export type Warning = "none" | "normal" | "strong";
 
 export function warningFor(node: FlatNode): Warning {
+  // Someone's clone inside a rule folder (Q3): their work, asked every time.
+  if (node.repo_inside != null) return "strong";
   const v = node.verdict;
   if (!v) return "none";
   if (v.grade === "user_data" && v.source === "safety") return "strong";
@@ -123,6 +125,9 @@ export function memberBlockText(b: MemberBlock): string {
 function reasonsText(blocked: GroupBlock[]): string {
   return blocked.map((b) => `${memberBlockText(b.reason)} ${b.count}개`).join(", ");
 }
+
+/** Group members a group press leaves out (Q3): pressed one by one, through the strong warning. */
+export const REVIEW_TEXT = "안에 git 저장소가 있어 하나씩 확인해서 고름";
 
 export interface GroupBox {
   check: "none" | "some" | "all";
@@ -142,11 +147,15 @@ export function groupBox(group: RuleGroup, v: GroupView | undefined, members: Fl
     return { check: "none" };
   }
   const blocked = v.blocked.reduce((s, b) => s + b.count, 0);
-  const tooltip = blocked > 0 ? reasonsText(v.blocked) : undefined;
+  const notes: string[] = [];
+  if (blocked > 0) notes.push(reasonsText(v.blocked));
+  if (v.review > 0) notes.push(`${REVIEW_TEXT} ${v.review}개`);
+  const tooltip = notes.length > 0 ? notes.join(", ") : undefined;
   if (v.checked === 0 && v.selectable === 0) return { check: "none", disabled: tooltip ?? "고를 수 있는 항목이 없습니다", tooltip };
   const parts: string[] = [];
   if (v.check === "some") parts.push(`${group.count}개 중 ${v.checked}개 선택`);
   if (blocked > 0) parts.push(`${blocked}개 선택 불가`);
+  if (v.review > 0) parts.push(`따로 확인 필요 ${v.review}개`);
   if (v.calculating > 0) parts.push(`계산 중 ${v.calculating}개`);
   return { check: v.check, line: parts.length > 0 ? parts.join(" · ") : undefined, tooltip };
 }
@@ -201,6 +210,10 @@ export function refusalText(r: Refusal): string {
       return `고를 수 있는 구성원이 없습니다: ${reasonsText(r.reasons)}`;
     case "changed":
       return "그사이 선택 상태가 바뀌었습니다. 화면을 확인하고 다시 누르세요.";
+    case "job_running":
+      return "격리 작업 중입니다. 끝난 뒤 다시 누르세요.";
+    case "group_needs_review":
+      return `안에 git 저장소가 있는 ${r.count}개는 묶음으로 고르지 않습니다. 하나씩 눌러 확인한 뒤 고르세요.`;
   }
 }
 
