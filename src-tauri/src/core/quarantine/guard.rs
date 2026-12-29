@@ -6,7 +6,7 @@
 //! path of each handle it is about to change against [`check_testzone`].
 //!
 //! It also opens the user's quarantine folder `<root>\<SID>` and checks its owner and DACL (S4,
-//! T2). T7 adds the one-app-per-user mutex.
+//! T2), and holds the one-app-per-user mutex (T7).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -230,14 +230,44 @@ pub fn open_user_folder(w: &DiskWrite, root: &Path) -> Result<UserFolder, GuardE
     })
 }
 
+// ----- one app per user (M4 design 6) -----
+
+/// `Local\ClearCache-<SID>` (`-debug` in debug builds, which use their own records and
+/// TestZone folder): two copies of the app never change the same records and folder at once.
+pub fn app_mutex_name() -> String {
+    let sid = user_sid().unwrap_or_default();
+    let build = if cfg!(debug_assertions) { "-debug" } else { "" };
+    format!(r"Local\ClearCache-{sid}{build}")
+}
+
+/// Held for as long as the app runs.
+#[derive(Debug)]
+pub struct OneApp {
+    _held: win::Mutex,
+}
+
+/// Takes the named mutex `name`; `None` when another holder exists (another copy runs).
+pub fn one_app(name: &str) -> Result<Option<OneApp>, String> {
+    Ok(win::mutex(name)?.map(|m| OneApp { _held: m }))
+}
+
+/// The message box shown before a second copy ends.
+pub fn tell_already_running() {
+    win::message_box("ClearCache", "ClearCache가 이미 실행 중입니다");
+}
+
 mod win {
-    use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, HLOCAL,
+    };
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
     };
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
     struct Token(HANDLE);
     impl Drop for Token {
@@ -253,6 +283,40 @@ mod win {
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h) }
             .map_err(|e| e.message())?;
         Ok(Token(h))
+    }
+
+    #[derive(Debug)]
+    pub struct Mutex(HANDLE);
+    impl Drop for Mutex {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    // The handle is only closed, from whichever thread drops it.
+    unsafe impl Send for Mutex {}
+    unsafe impl Sync for Mutex {}
+
+    pub fn mutex(name: &str) -> Result<Option<Mutex>, String> {
+        let wide = HSTRING::from(name);
+        let h =
+            unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| e.message())?;
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let m = Mutex(h);
+        Ok((!existed).then_some(m))
+    }
+
+    pub fn message_box(title: &str, text: &str) {
+        let (t, x) = (HSTRING::from(title), HSTRING::from(text));
+        unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(x.as_ptr()),
+                PCWSTR(t.as_ptr()),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
     }
 
     pub fn is_elevated() -> Result<bool, String> {
@@ -304,6 +368,20 @@ mod tests {
     fn t1_begin_allows_a_normal_token() {
         // Tests run unelevated; an elevated run would refuse every write.
         assert!(begin().is_ok());
+    }
+
+    #[test]
+    fn t7_a_second_holder_of_the_app_mutex_is_told_another_runs() {
+        let name = format!(r"Local\ClearCache-test-{}", std::process::id());
+        let first = one_app(&name).unwrap();
+        assert!(first.is_some());
+        assert!(one_app(&name).unwrap().is_none(), "a second copy");
+        drop(first);
+        assert!(
+            one_app(&name).unwrap().is_some(),
+            "free again once the first ends"
+        );
+        assert!(app_mutex_name().starts_with(r"Local\ClearCache-S-1-5-"));
     }
 
     #[test]

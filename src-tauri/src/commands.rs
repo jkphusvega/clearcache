@@ -1,12 +1,18 @@
-//! Tauri commands. They only call `core`; the UI sends target ids, never paths.
+//! Tauri commands. They only call `core`; the UI sends target ids, never paths (the
+//! signature table test below holds every command to that).
 
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::core::accounting::Win32Opener;
 use crate::core::events::{EventBody, EventSink, ScanEvent};
+use crate::core::quarantine::purge::{self, PurgeReport};
+use crate::core::quarantine::restore::{self, DialogPicker, How, RestoreError, Restored};
+use crate::core::quarantine::{self, Env, ItemResult, Overview, Request};
 use crate::core::scan::progress::{ProgressSink, Reporter, ScanProgress};
 use crate::core::scan::{
     self, syncroots, PhaseStatus, ScanConfig, ScanResult, ScanSummary, DEFAULT_THRESHOLD,
@@ -185,6 +191,185 @@ pub fn get_scan_result(session: State<'_, Arc<ScanSession>>) -> Option<ScanResul
     session.result()
 }
 
+// ----- M4: quarantine, restore, purge -----
+
+/// The quarantine job's cancel flag ([중지]: the next item does not start) and the job numbers
+/// its events carry. One job runs at a time (`ScanSession::begin_job`).
+#[derive(Default)]
+pub struct Jobs {
+    cancel: AtomicBool,
+    next: AtomicU64,
+}
+
+/// Sent on the channel of the command that started the job.
+#[derive(Debug, Clone, Serialize)]
+pub struct JobEvent {
+    pub job: u64,
+    #[serde(flatten)]
+    pub body: JobBody,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobBody {
+    /// One more item of a quarantine job is done (moved or skipped).
+    Item { done: usize, result: ItemResult },
+    /// A purge going on; at most every `PURGE_EVERY`, and when the next item starts.
+    Purge(purge::Progress),
+}
+
+const PURGE_EVERY: Duration = Duration::from_millis(100);
+
+/// The end of a quarantine job: the result groups (moved, skipped with reasons).
+#[derive(Debug, Clone, Serialize)]
+pub struct QuarantineSummary {
+    pub job: u64,
+    pub generation: u64,
+    pub items: Vec<ItemResult>,
+    pub moved_rows: Vec<u32>,
+    pub exclusive_bytes: u64,
+    pub unverified_bytes: u64,
+    pub stopped: Option<String>,
+    pub cancelled: bool,
+}
+
+fn env() -> Result<Env, String> {
+    Env::system()
+}
+
+/// Moves the rows the screen showed selected in view `seq` of scan `generation` (design 3);
+/// a refusal of the whole job comes back as its reason.
+#[tauri::command]
+pub async fn quarantine_selected(
+    generation: u64,
+    seq: u64,
+    ids: Vec<u32>,
+    on_event: Channel<JobEvent>,
+    session: State<'_, Arc<ScanSession>>,
+    jobs: State<'_, Arc<Jobs>>,
+) -> Result<QuarantineSummary, String> {
+    let session = session.inner().clone();
+    let jobs = jobs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = env()?;
+        let job = jobs.next.fetch_add(1, Ordering::SeqCst) + 1;
+        jobs.cancel.store(false, Ordering::SeqCst);
+        let req = Request {
+            generation,
+            seq,
+            ids,
+        };
+        let mut done = 0;
+        let report = quarantine::quarantine(&session, &env, &req, &jobs.cancel, &mut |r| {
+            done += 1;
+            let _ = on_event.send(JobEvent {
+                job,
+                body: JobBody::Item {
+                    done,
+                    result: r.clone(),
+                },
+            });
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(QuarantineSummary {
+            job,
+            generation,
+            items: report.items,
+            moved_rows: report.moved_rows,
+            exclusive_bytes: report.exclusive_bytes,
+            unverified_bytes: report.unverified_bytes,
+            stopped: report.stopped,
+            cancelled: report.cancelled,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// [중지] of the quarantine job: the item being moved finishes, the next does not start.
+#[tauri::command]
+pub fn cancel_quarantine(jobs: State<'_, Arc<Jobs>>) {
+    jobs.cancel.store(true, Ordering::SeqCst);
+}
+
+/// The quarantine screen: entries, receipts, the space they take, the 7-day notice, and why
+/// nothing can be done when that is so (run as administrator).
+#[tauri::command]
+pub async fn list_quarantine() -> Result<Overview, String> {
+    tauri::async_runtime::spawn_blocking(|| env().map(|e| quarantine::overview(&e)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Restores entry `entry_id` (design 4). `pick_location` opens the Windows folder dialog in
+/// front of the app window (Q2); "기존 것 유지하고 격리본 완전 삭제" is `purge_items`.
+#[tauri::command]
+pub async fn restore_item(
+    entry_id: i64,
+    how: How,
+    window: tauri::Window,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<Restored, RestoreError> {
+    let session = session.inner().clone();
+    let owner = window.hwnd().ok().map(|h| h.0 as isize);
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = env().map_err(|why| RestoreError::Refused { why })?;
+        restore::restore(&session, &env, entry_id, how, &DialogPicker { owner })
+    })
+    .await
+    .map_err(|e| RestoreError::Failed {
+        error: e.to_string(),
+    })?
+}
+
+/// Deletes entries for good (design 5), after the screen's confirmation modal.
+#[tauri::command]
+pub async fn purge_items(
+    entry_ids: Vec<i64>,
+    on_event: Channel<JobEvent>,
+    session: State<'_, Arc<ScanSession>>,
+    jobs: State<'_, Arc<Jobs>>,
+) -> Result<PurgeReport, String> {
+    let session = session.inner().clone();
+    let jobs = jobs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let env = env()?;
+        let job = jobs.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut throttle = Throttle::default();
+        purge::purge(&session, &env, &entry_ids, &mut |p| {
+            if throttle.due(p.entry_id, Instant::now()) {
+                let _ = on_event.send(JobEvent {
+                    job,
+                    body: JobBody::Purge(p),
+                });
+            }
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Purge progress comes per deleted file; the screen gets it at most every `PURGE_EVERY`, and
+/// at once when the next item starts.
+#[derive(Default)]
+struct Throttle {
+    last: Option<(i64, Instant)>,
+}
+
+impl Throttle {
+    fn due(&mut self, entry_id: i64, now: Instant) -> bool {
+        let due = match self.last {
+            Some((id, at)) => id != entry_id || now.duration_since(at) >= PURGE_EVERY,
+            None => true,
+        };
+        if due {
+            self.last = Some((entry_id, now));
+        }
+        due
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +508,168 @@ mod tests {
             ),
             (Some("accounting"), Some(1), Some(2))
         );
+    }
+
+    // ----- M4 (T7) -----
+
+    /// Every command and the arguments the screen sends; `State`, `Channel` and `Window` are
+    /// filled in by Tauri. No argument is a path (SPEC: no command takes a path from the
+    /// screen): quarantine takes rows of a scan view, restore and purge take record ids.
+    /// `start_scan`'s `target_id` is looked up in the current target list.
+    const SIGNATURES: &[(&str, &[&str])] = &[
+        ("list_scan_targets", &[]),
+        ("start_scan", &["target_id: String"]),
+        ("cancel_scan", &[]),
+        (
+            "toggle_select",
+            &["id: u32", "generation: u64", "checked: bool"],
+        ),
+        ("toggle_group", &["group_id: u32", "generation: u64"]),
+        ("clear_auto_selection", &["generation: u64"]),
+        ("get_selection", &[]),
+        ("get_scan_result", &[]),
+        (
+            "quarantine_selected",
+            &["generation: u64", "seq: u64", "ids: Vec<u32>"],
+        ),
+        ("cancel_quarantine", &[]),
+        ("list_quarantine", &[]),
+        ("restore_item", &["entry_id: i64", "how: How"]),
+        ("purge_items", &["entry_ids: Vec<i64>"]),
+    ];
+
+    /// Splits at the top-level commas of an argument list (not inside `<>` or `()`).
+    fn top_level(args: &str) -> Vec<String> {
+        let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+        for c in args.chars() {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(std::mem::take(&mut cur));
+                    continue;
+                }
+                _ => {}
+            }
+            cur.push(c);
+        }
+        out.push(cur);
+        out.into_iter()
+            .map(|a| a.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|a| !a.is_empty())
+            .collect()
+    }
+
+    /// The `#[tauri::command]` functions of this file, with the arguments the screen sends.
+    fn commands_in(src: &str) -> Vec<(String, Vec<String>)> {
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        code.split("#[tauri::command]")
+            .skip(1)
+            .map(|part| {
+                let sig = part.split_once("fn ").unwrap().1;
+                let (name, rest) = sig.split_once('(').unwrap();
+                let mut depth = 1;
+                let end = rest
+                    .char_indices()
+                    .find(|(_, c)| {
+                        match c {
+                            '(' | '<' => depth += 1,
+                            ')' | '>' => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    })
+                    .unwrap()
+                    .0;
+                let args = top_level(&rest[..end])
+                    .into_iter()
+                    .filter(|a| {
+                        let ty = a.split_once(": ").map_or("", |x| x.1);
+                        !(ty.starts_with("State<")
+                            || ty.starts_with("Channel<")
+                            || ty == "tauri::Window")
+                    })
+                    .collect();
+                (name.trim().to_string(), args)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn t7_command_signature_table() {
+        let found = commands_in(include_str!("commands.rs"));
+        let want: Vec<(String, Vec<String>)> = SIGNATURES
+            .iter()
+            .map(|(n, a)| (n.to_string(), a.iter().map(|s| s.to_string()).collect()))
+            .collect();
+        assert_eq!(found, want);
+        for (name, args) in &found {
+            for a in args {
+                let ty = a.split_once(": ").unwrap().1;
+                assert!(!ty.contains("Path") && !ty.contains("str"), "{name}: {a}");
+                assert!(
+                    !ty.contains("String") || (name == "start_scan" && a == "target_id: String"),
+                    "{name}: {a}"
+                );
+            }
+        }
+        // Every command is registered, and nothing else.
+        let lib = include_str!("lib.rs");
+        let list = lib
+            .split_once("generate_handler![")
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        let mut registered: Vec<String> = top_level(list)
+            .into_iter()
+            .map(|c| c.trim_start_matches("commands::").to_string())
+            .collect();
+        let mut names: Vec<String> = found.into_iter().map(|(n, _)| n).collect();
+        registered.sort();
+        names.sort();
+        assert_eq!(registered, names);
+    }
+
+    /// M4 design 6: the app asks for no administrator rights.
+    #[test]
+    fn t7_app_manifest_runs_as_invoker() {
+        let m = include_str!("../windows-app-manifest.xml");
+        assert!(m.contains(r#"level="asInvoker""#));
+        assert!(!m.contains("requireAdministrator") && !m.contains("highestAvailable"));
+        assert!(
+            m.contains("Microsoft.Windows.Common-Controls"),
+            "kept from Tauri's default"
+        );
+    }
+
+    #[test]
+    fn t7_purge_progress_is_thinned_out() {
+        let t0 = Instant::now();
+        let mut t = Throttle::default();
+        assert!(t.due(1, t0), "the first");
+        assert!(!t.due(1, t0 + Duration::from_millis(50)));
+        assert!(t.due(1, t0 + PURGE_EVERY), "after the interval");
+        assert!(t.due(2, t0 + PURGE_EVERY), "the next item at once");
+    }
+
+    #[test]
+    fn t7_job_event_json() {
+        let v = serde_json::to_value(JobEvent {
+            job: 3,
+            body: JobBody::Purge(purge::Progress {
+                entry_id: 9,
+                deleted: 40,
+                items_left: 1,
+            }),
+        })
+        .unwrap();
+        assert_eq!(
+            (v["kind"].as_str(), v["job"].as_u64(), v["deleted"].as_u64()),
+            (Some("purge"), Some(3), Some(40))
+        );
+        let how: How = serde_json::from_str(r#""pick_location""#).unwrap();
+        assert_eq!(how, How::PickLocation);
     }
 }

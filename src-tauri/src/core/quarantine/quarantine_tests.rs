@@ -869,3 +869,112 @@ fn t4_progress_reports_each_item() {
     assert_eq!(seen, r.items);
     assert_eq!(seen.len(), 4);
 }
+
+// ----- the quarantine screen and start-up (T7) -----
+
+#[test]
+fn t7_overview_lists_what_is_held_and_what_it_takes() {
+    let fx = scan(npm);
+    fx.quarantine(&[NPM]);
+    let o = overview(&fx.env);
+    assert_eq!(o.blocked, None);
+    assert_eq!(o.entries.len(), 1);
+    let e = &o.entries[0];
+    assert_eq!((e.status, e.size_logical), (Status::Held, 500));
+    assert_eq!(e.original_path, fx.path(NPM).to_str().unwrap());
+    assert_eq!((o.taking_bytes, o.old_count), (500, 0));
+
+    let id = e.id;
+    restore::restore(&fx.session, &fx.env, id, restore::How::Original, &NoPick).unwrap();
+    let o = overview(&fx.env);
+    assert!(
+        o.entries.is_empty(),
+        "a restored entry is history, not the list"
+    );
+    assert_eq!(o.taking_bytes, 0);
+}
+
+struct NoPick;
+impl restore::FolderPicker for NoPick {
+    fn pick(&self) -> Result<Option<PathBuf>, String> {
+        panic!("not asked")
+    }
+}
+
+fn entry(id: i64, status: Status, moved_at: i64, size: u64, left: Option<u64>) -> store::Entry {
+    store::Entry {
+        id,
+        item: NewEntry {
+            original_path: format!(r"C:\x\{id}"),
+            item_name: id.to_string(),
+            day: "2026-12-01".into(),
+            is_dir: true,
+            size_logical: size,
+            size_exclusive: None,
+            file_id: String::new(),
+            moved_at,
+        },
+        status,
+        remaining_bytes: left,
+        restore_path: None,
+        note: None,
+    }
+}
+
+#[test]
+fn t7_seven_day_notice_counts_held_items_only() {
+    let now = 1_000_000_000;
+    let day = 24 * 60 * 60;
+    let o = summarize(
+        vec![
+            entry(1, Status::Held, now - 8 * day, 100, None),
+            entry(2, Status::Held, now - OLD_AFTER_SECS, 10, None),
+            entry(3, Status::Held, now - 6 * day, 1, None),
+            entry(4, Status::Partial, now - 30 * day, 1000, Some(40)),
+            entry(5, Status::Deleted, now - 30 * day, 5000, None),
+            entry(6, Status::Missing, now - 30 * day, 7, None),
+        ],
+        Vec::new(),
+        now,
+    );
+    assert_eq!((o.old_count, o.old_bytes), (2, 110));
+    assert_eq!(o.taking_bytes, 100 + 10 + 1 + 40);
+    let ids: Vec<i64> = o.entries.iter().map(|e| e.id).collect();
+    assert_eq!(ids, vec![3, 2, 1, 6, 4], "newest first; deleted left out");
+}
+
+#[test]
+fn t7_startup_settles_a_move_stopped_by_a_crash() {
+    let mut fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    fx.env.hook = Some(Box::new(|at, _| {
+        if at == Point::AfterRename {
+            Flow::Crash
+        } else {
+            Flow::Go
+        }
+    }));
+    fx.run().unwrap();
+    assert_eq!(fx.store().entries().unwrap()[0].status, Status::Moving);
+    let report = startup(&fx.session, &fx.env).unwrap().expect("ran");
+    assert_eq!(report.changes.len(), 1, "{report:?}");
+    assert_eq!(fx.store().entries().unwrap()[0].status, Status::Held);
+}
+
+#[test]
+fn t7_startup_makes_nothing_for_a_user_who_never_quarantined() {
+    let dir = fixture();
+    let env = test_env(dir.path(), &dir.path().join("home"), None, Vec::new());
+    let session = Arc::new(ScanSession::default());
+    assert_eq!(startup(&session, &env), Ok(None));
+    assert!(!env.db.exists());
+    assert!(!env.root.exists());
+}
+
+#[test]
+fn t7_startup_waits_for_no_job() {
+    let fx = scan(npm);
+    fx.quarantine(&[NPM]);
+    let _job = fx.session.begin_job().unwrap();
+    assert!(startup(&fx.session, &fx.env).is_err());
+}

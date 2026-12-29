@@ -7,6 +7,8 @@
 //! - `store`: the records (SQLite), manifests and reconcile.
 //! - `restore`: an entry back to its place, beside what is there, or to a picked folder.
 //! - `purge`: entries deleted for good by handle, and the receipt.
+//! - This file also has what the quarantine screen reads (`overview`) and the reconcile run
+//!   at start-up (`startup`).
 //! - This file: the quarantine job (design 3). A gate for the whole job; then each item is
 //!   checked against the disk as it is now, right before it moves, and recorded first:
 //!
@@ -1057,6 +1059,118 @@ pub fn running_programs() -> Result<Vec<String>, String> {
         let _ = CloseHandle(snap);
     }
     result
+}
+
+// ----- the quarantine screen and start-up (T7) -----
+
+/// Held this long, an item may be emptied: the screen says so when the app opens (7-day
+/// notice). Nothing is deleted on its own.
+pub const OLD_AFTER_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// One line of the quarantine screen. The path is shown, never sent back: commands take the id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EntryView {
+    pub id: i64,
+    pub original_path: String,
+    pub item_name: String,
+    pub is_dir: bool,
+    pub size_logical: u64,
+    pub size_exclusive: Option<u64>,
+    pub moved_at: i64,
+    pub status: Status,
+    pub remaining_bytes: Option<u64>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Overview {
+    /// Why nothing can be done (run as administrator, the records, the quarantine folder):
+    /// the screen shows it above the table.
+    pub blocked: Option<String>,
+    /// Everything not restored or deleted, newest first.
+    pub entries: Vec<EntryView>,
+    pub receipts: Vec<store::Receipt>,
+    /// "격리함: X (아직 공간 차지 중)": held items whole, partial ones by what is left.
+    pub taking_bytes: u64,
+    /// Held for 7 days or more.
+    pub old_count: usize,
+    pub old_bytes: u64,
+}
+
+/// What the quarantine screen and the selection bar show. An elevated run reads nothing, as
+/// it changes nothing (a database it created would not be the user's).
+pub fn overview(env: &Env) -> Overview {
+    let blocked = |why: String| Overview {
+        blocked: Some(why),
+        ..Overview::default()
+    };
+    if let Err(e) = guard::begin() {
+        return blocked(e.to_string());
+    }
+    let store = match Store::open(&env.db) {
+        Ok(o) => o.store,
+        Err(e) => return blocked(e.to_string()),
+    };
+    let (entries, receipts) = match (store.entries(), store.receipts()) {
+        (Ok(e), Ok(r)) => (e, r),
+        (Err(e), _) | (_, Err(e)) => return blocked(e.to_string()),
+    };
+    summarize(entries, receipts, store::now_unix())
+}
+
+fn summarize(entries: Vec<store::Entry>, receipts: Vec<store::Receipt>, now: i64) -> Overview {
+    let mut o = Overview {
+        receipts,
+        ..Overview::default()
+    };
+    for e in entries {
+        match e.status {
+            Status::Restored | Status::Deleted => continue,
+            Status::Held => {
+                o.taking_bytes += e.item.size_logical;
+                if now - e.item.moved_at >= OLD_AFTER_SECS {
+                    o.old_count += 1;
+                    o.old_bytes += e.item.size_logical;
+                }
+            }
+            Status::Partial => o.taking_bytes += e.remaining_bytes.unwrap_or(0),
+            _ => {}
+        }
+        o.entries.push(EntryView {
+            id: e.id,
+            original_path: e.item.original_path,
+            item_name: e.item.item_name,
+            is_dir: e.item.is_dir,
+            size_logical: e.item.size_logical,
+            size_exclusive: e.item.size_exclusive,
+            moved_at: e.item.moved_at,
+            status: e.status,
+            remaining_bytes: e.remaining_bytes,
+            note: e.note,
+        });
+    }
+    o.entries
+        .sort_by(|a, b| b.moved_at.cmp(&a.moved_at).then(b.id.cmp(&a.id)));
+    o
+}
+
+/// At start-up: settles the records against the quarantine folder (design 2), under the job
+/// flag. Nothing happens when elevated, or when neither the records nor the user's folder
+/// exist yet (nothing is created for a user who never quarantined anything).
+pub fn startup(session: &Arc<ScanSession>, env: &Env) -> Result<Option<ReconcileReport>, String> {
+    let Ok(w) = guard::begin() else {
+        return Ok(None);
+    };
+    let folder_exists = guard::user_sid().is_ok_and(|sid| env.root.join(sid).exists());
+    if !env.db.exists() && !folder_exists {
+        return Ok(None);
+    }
+    let _job = session.begin_job()?;
+    let store = Store::open(&env.db).map_err(|e| e.to_string())?.store;
+    let folder = guard::open_user_folder(&w, &env.root).map_err(|e| e.to_string())?;
+    store::reconcile(&store, &w, &folder)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@
 //! "기존 것 유지하고 격리본 완전 삭제" is a purge of the entry (T6), not a restore. The scan
 //! result is left as it is: a new scan shows the restored item.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +30,8 @@ use crate::core::scan::syncroots;
 use crate::core::session::ScanSession;
 
 /// `restore_item(entry_id, how)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum How {
     /// Its original place under its own name; `Conflict` if the name is taken.
     Original,
@@ -236,9 +237,7 @@ fn run(
         .to_string();
 
     // Recorded first, then moved (step 7).
-    store
-        .begin_restore(entry_id, &dest_text)
-        .map_err(refused)?;
+    store.begin_restore(entry_id, &dest_text).map_err(refused)?;
     let back_to_held = |why: RestoreError| -> RestoreError {
         if store
             .transition(entry_id, &[Status::Restoring], Status::Held, None, None)
