@@ -296,3 +296,133 @@ export type ScanEvent = { generation: number } & (
   | { kind: "accounting_done"; completed: boolean; accounting_ms: number }
   | ({ kind: "selection" } & SelectionView)
 );
+
+// ----- M4: quarantine, restore, purge (Rust `core/quarantine`, `commands.rs`) -----
+
+/** protect.rs `Refusal`: the re-check right before an item moves (S3). */
+export type ItemRefusal =
+  | { kind: "protected"; protection: Protection }
+  | { kind: "sync_detection_failed" }
+  | { kind: "protection_unresolved"; what: string }
+  | { kind: "missing" }
+  | { kind: "changed" };
+
+/** Why one item was not moved. */
+export type Skip =
+  | { kind: "blocked"; blocked: Blocked }
+  | { kind: "refused"; refusal: ItemRefusal }
+  | { kind: "outside"; why: string }
+  | { kind: "changed"; what: string }
+  | { kind: "other_volume" }
+  | { kind: "app_running"; app: string }
+  | { kind: "apps_unknown"; why: string }
+  | { kind: "recent" }
+  | { kind: "in_use"; code: string }
+  | { kind: "failed"; error: string }
+  | { kind: "no_id" }
+  | { kind: "bad_name" }
+  | { kind: "cancelled" }
+  | { kind: "stopped" };
+
+export interface ItemResult {
+  row: number;
+  /** Shown only; commands never take it back. */
+  path: string;
+  outcome:
+    | { kind: "moved"; entry_id: number; bytes: number; exclusive_bytes: number | null }
+    | { kind: "skipped"; skip: Skip };
+}
+
+export interface QuarantineSummary {
+  job: number;
+  generation: number;
+  items: ItemResult[];
+  moved_rows: number[];
+  /** "비우면 예상": the recorded exclusive bytes of what moved. */
+  exclusive_bytes: number;
+  /** Moved items without exclusive bytes (Temp members): a maximum. */
+  unverified_bytes: number;
+  stopped: string | null;
+  cancelled: boolean;
+}
+
+export type EntryStatus = "moving" | "held" | "restoring" | "purging" | "partial" | "restored" | "deleted" | "missing" | "orphan";
+
+export interface EntryView {
+  id: number;
+  original_path: string;
+  item_name: string;
+  is_dir: boolean;
+  size_logical: number;
+  size_exclusive: number | null;
+  /** Unix seconds. */
+  moved_at: number;
+  status: EntryStatus;
+  remaining_bytes: number | null;
+  note: string | null;
+}
+
+export interface Receipt {
+  id: number;
+  at: number;
+  entry_ids: number[];
+  expected_bytes: number | null;
+  /** The free-space difference, as measured; never corrected. */
+  measured_bytes: number | null;
+  failed_items: number;
+  free_before: number | null;
+  free_after: number | null;
+  note: string | null;
+}
+
+/** `list_quarantine`. */
+export interface Overview {
+  /** Why nothing can be done (run as administrator, the records, the folder). */
+  blocked: string | null;
+  entries: EntryView[];
+  receipts: Receipt[];
+  taking_bytes: number;
+  old_count: number;
+  old_bytes: number;
+}
+
+export type PurgeSkip =
+  | { kind: "not_found" }
+  | { kind: "not_purgeable"; status: EntryStatus }
+  | { kind: "gone" }
+  | { kind: "failed"; error: string };
+
+export type PurgeOutcome =
+  | { kind: "deleted"; deleted: number }
+  | { kind: "partial"; deleted: number; failed: number; remaining_bytes: number; first_error: string | null }
+  | { kind: "skipped"; why: PurgeSkip };
+
+export interface PurgeReport {
+  items: [number, PurgeOutcome][];
+  receipt: Receipt | null;
+}
+
+export type How = "original" | "side_by_side" | "pick_location";
+
+export interface Restored {
+  entry_id: number;
+  path: string;
+  renamed: boolean;
+}
+
+export type RestoreError =
+  | { kind: "refused"; why: string }
+  | { kind: "not_found" }
+  | { kind: "not_held"; status: EntryStatus }
+  | { kind: "item_changed"; what: string }
+  | { kind: "destination"; why: string; offer_pick: boolean }
+  | { kind: "conflict"; name: string }
+  | { kind: "cancelled" }
+  | { kind: "in_use"; code: string }
+  | { kind: "failed"; error: string };
+
+/** Sent on the channel of the command that started a job. */
+export type JobEvent = { job: number } & (
+  | { kind: "item"; done: number; result: ItemResult }
+  | { kind: "purge"; entry_id: number; deleted: number; items_left: number }
+);

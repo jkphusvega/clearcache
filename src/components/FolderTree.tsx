@@ -307,6 +307,7 @@ export function FolderTree({
       {n.in_sync_root && <CloudIcon className="text-cloud" title="클라우드 동기화 폴더 안" />}
       {n.group_id != null && n.in_tree && !inGroup && <Chip>묶음에도 있음</Chip>}
       {n.parent_id == null && n.read_only_volume && <Chip>보기 전용</Chip>}
+      {n.blocked?.kind === "quarantined" && <Chip>격리함으로 옮김</Chip>}
     </>
   );
 

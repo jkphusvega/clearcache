@@ -346,7 +346,8 @@ describe("selection (T12)", () => {
   it("the bar says what is selected and offers to clear the auto-checked rows", async () => {
     const user = userEvent.setup();
     const onClearAuto = vi.fn();
-    render(<SelectionBar selection={sel} readOnly={false} onClearAuto={onClearAuto} />);
+    const button = { label: "선택 항목 격리 (200 B)", disabled: "확보량 계산이 끝나야 격리할 수 있습니다" };
+    render(<SelectionBar selection={sel} readOnly={false} onClearAuto={onClearAuto} quarantine={button} takingBytes={0} onQuarantine={vi.fn()} onOpenQuarantine={vi.fn()} />);
     expect(screen.getByRole("status").textContent).toContain("선택 1개 · 비우면 200 B 확보 (확정) · 계산 중 1개 (합계에 아직 없음)");
     expect(screen.getByRole("status").textContent).toContain("규칙이 '안전'으로 판정한 1개를 미리 골랐습니다");
     await user.click(screen.getByRole("button", { name: "미리 고른 것 해제" }));

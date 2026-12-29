@@ -1,10 +1,26 @@
 // Pick a target, scan, show the verdicts: the summary strip, rule groups and the ≥1 GB tree.
 // Accounting fills the size column afterwards (D13). Selection (M3b) is Rust's: the screen
-// draws the view Rust sends with every change and sends presses back by row id. The UI sends
-// only ids to Rust; it never holds a path it could send back.
+// draws the view Rust sends with every change and sends presses back by row id. Quarantine,
+// restore and purge (M4) send row ids of a shown view or record ids. The UI sends only ids to
+// Rust; it never holds a path it could send back.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, makeChannel } from "./lib/backend";
-import type { Category, FlatNode, ScanEvent, ScanProgress, ScanResult, ScanSummary, ScanTarget } from "./types";
+import type {
+  Category,
+  EntryView,
+  FlatNode,
+  How,
+  JobEvent,
+  Overview,
+  PurgeReport,
+  QuarantineSummary,
+  Restored,
+  ScanEvent,
+  ScanProgress,
+  ScanResult,
+  ScanSummary,
+  ScanTarget,
+} from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
 import { TargetPicker } from "./components/TargetPicker";
 import { ProgressBar } from "./components/ProgressBar";
@@ -17,8 +33,20 @@ import type { SortKey } from "./lib/sortTree";
 import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
 import { SelectionBar } from "./components/SelectionBar";
 import { WarningModal } from "./components/WarningModal";
+import { formatBytes } from "./lib/format";
+import { asRestoreError, purgeOutcomeText, quarantineButton, receiptLine, restoreErrorText, sevenDayText } from "./lib/quarantine";
+import { QuarantineView } from "./components/QuarantineView";
+import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
+import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
+
+/** The M4 job on screen; one at a time (Rust's job flag). */
+type Job =
+  | { kind: "quarantine"; done: number; rows: number; stopping: boolean }
+  | { kind: "restore" }
+  /** `itemsLeft`: items after the one being deleted. */
+  | { kind: "purge"; entries: number; deleted: number; itemsLeft: number };
 
 function App() {
   const [targets, setTargets] = useState<ScanTarget[]>([]);
@@ -37,17 +65,37 @@ function App() {
   // "이번 스캔 동안 다시 묻지 않기" (3A): the normal dialog only, until the next scan.
   const [skipNormal, setSkipNormal] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  // M4: the quarantine screen and what it reads; the job running; its dialogs and results.
+  const [view, setView] = useState<"scan" | "quarantine">("scan");
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [confirmMove, setConfirmMove] = useState(false);
+  const [moved, setMoved] = useState<QuarantineSummary | null>(null);
+  const [purgeAsk, setPurgeAsk] = useState<EntryView[] | null>(null);
+  const [conflict, setConflict] = useState<{ entry: EntryView; name: string } | null>(null);
+  const [elsewhere, setElsewhere] = useState<{ entry: EntryView; why: string } | null>(null);
+  /** The last restore or purge, said on the quarantine screen. */
+  const [outcome, setOutcome] = useState<{ text: string; lines: string[]; error: boolean } | null>(null);
+  // The 7-day notice is shown until the quarantine screen has been opened once.
+  const [seenOld, setSeenOld] = useState(false);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
   // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
   const latestGen = useRef(0);
   const shownGen = useRef(0);
 
+  const refreshQuarantine = useCallback(() => {
+    invoke<Overview>("list_quarantine")
+      .then((o) => setOverview(o ?? null))
+      .catch((e) => setError(String(e)));
+  }, []);
+
   useEffect(() => {
     invoke<ScanTarget[]>("list_scan_targets")
       .then(setTargets)
       .catch((e) => setError(String(e)));
-  }, []);
+    refreshQuarantine();
+  }, [refreshQuarantine]);
 
   const onEvent = useCallback((e: ScanEvent) => {
     if (e.generation < latestGen.current) return; // a scan that has been replaced
@@ -87,6 +135,7 @@ function App() {
     setModal(null);
     setSkipNormal(false);
     setRefusal(null);
+    setMoved(null);
     setPhase("walking");
     pending.current = [];
     const channel = makeChannel<ScanEvent>();
@@ -156,6 +205,94 @@ function App() {
   const toggle = (id: number) => setExpanded((prev) => flip(prev, id));
   const toggleGroup = (id: number) => setOpenGroups((prev) => flip(prev, id));
 
+  // ----- M4 -----
+
+  /** Moves the rows checked in the view on screen: generation, its `seq` and those ids. */
+  const runQuarantine = async () => {
+    setConfirmMove(false);
+    if (!selection || selection.generation !== generation) return;
+    const { seq, rows } = selection.view;
+    const ids = rows.filter((r) => r.state.kind === "selected").map((r) => r.id);
+    setRefusal(null);
+    setMoved(null);
+    setJob({ kind: "quarantine", done: 0, rows: ids.length, stopping: false });
+    const channel = makeChannel<JobEvent>();
+    channel.onmessage = (e) => {
+      if (e.kind === "item") setJob((j) => (j?.kind === "quarantine" ? { ...j, done: e.done } : j));
+    };
+    try {
+      const s = await invoke<QuarantineSummary>("quarantine_selected", { generation, seq, ids, onEvent: channel });
+      setMoved(s);
+      // Moved rows are "격리함으로 옮김" in Rust's result now.
+      const fresh = await invoke<ScanResult | null>("get_scan_result");
+      if (fresh && fresh.summary.generation === shownGen.current) setResult(fresh);
+    } catch (e) {
+      setRefusal(`격리하지 않았습니다: ${String(e)}`);
+    } finally {
+      setJob(null);
+      refreshQuarantine();
+    }
+  };
+
+  const stopQuarantine = () => {
+    setJob((j) => (j?.kind === "quarantine" ? { ...j, stopping: true } : j));
+    invoke("cancel_quarantine");
+  };
+
+  const restore = async (entry: EntryView, how: How) => {
+    setConflict(null);
+    setElsewhere(null);
+    setOutcome(null);
+    setJob({ kind: "restore" });
+    try {
+      const r = await invoke<Restored>("restore_item", { entryId: entry.id, how });
+      setOutcome({ text: `복원했습니다${r.renamed ? " (이름을 바꿔 나란히 둠)" : ""}: ${r.path}`, lines: [], error: false });
+    } catch (e) {
+      const re = asRestoreError(e);
+      if (re?.kind === "conflict") setConflict({ entry, name: re.name });
+      else if (re?.kind === "destination" && re.offer_pick) setElsewhere({ entry, why: re.why });
+      else if (re?.kind !== "cancelled") setOutcome({ text: re ? restoreErrorText(re) : String(e), lines: [], error: true });
+    } finally {
+      setJob(null);
+      refreshQuarantine();
+    }
+  };
+
+  const purge = async (entries: EntryView[]) => {
+    setPurgeAsk(null);
+    setOutcome(null);
+    setJob({ kind: "purge", entries: entries.length, deleted: 0, itemsLeft: entries.length - 1 });
+    const channel = makeChannel<JobEvent>();
+    channel.onmessage = (e) => {
+      if (e.kind === "purge") setJob((j) => (j?.kind === "purge" ? { ...j, deleted: e.deleted, itemsLeft: e.items_left } : j));
+    };
+    try {
+      const r = await invoke<PurgeReport>("purge_items", { entryIds: entries.map((e) => e.id), onEvent: channel });
+      const byId = new Map(entries.map((e) => [e.id, e]));
+      const done = r.items.filter(([, o]) => o.kind === "deleted").length;
+      const lines = r.items
+        .filter(([, o]) => o.kind !== "deleted")
+        .map(([id, o]) => `${byId.get(id)?.original_path || `#${id}`}: ${purgeOutcomeText(o)}`);
+      let text = `완전 삭제: ${done}개 지움`;
+      if (r.receipt) {
+        const l = receiptLine(r.receipt);
+        text += ` · ${l.expected} · ${l.measured}${l.failed ? ` · ${l.failed}` : ""}`;
+      }
+      setOutcome({ text, lines, error: false });
+    } catch (e) {
+      setOutcome({ text: `완전 삭제하지 않았습니다: ${String(e)}`, lines: [], error: true });
+    } finally {
+      setJob(null);
+      refreshQuarantine();
+    }
+  };
+
+  const openQuarantine = () => {
+    setView("quarantine");
+    setSeenOld(true);
+    refreshQuarantine();
+  };
+
   // Only the walk blocks a new scan; starting one during accounting cancels it (D17).
   const walking = phase === "walking";
   // [계산 취소] also stops checks counted after M2 is done (D5); cancel_scan cancels every job.
@@ -169,15 +306,37 @@ function App() {
   const target = targets.find((t) => t.id === selected);
   const expectedBytes =
     target?.total_bytes != null && target.free_bytes != null ? target.total_bytes - target.free_bytes : null;
+  const readOnly = result?.nodes[0]?.read_only_volume ?? false;
+  const blockedLine = overview?.blocked ?? null;
+  const moveButton = quarantineButton(sel.total, readOnly, blockedLine, job != null);
+  const movedCount = sel.total.selected;
+  const showOld = !seenOld && overview != null && overview.old_count > 0;
 
   return (
     <div className="flex h-screen flex-col bg-canvas text-fg">
       <header className="flex items-center justify-between gap-6 border-b border-line bg-surface px-6 py-3">
-        <div className="shrink-0">
-          <h1 className="text-lg font-semibold tracking-tight">ClearCache</h1>
-          <p className="text-xs text-fg-muted">큰 폴더를 찾아 지워도 되는지 판정하고, 고른 것만 격리합니다.</p>
+        <div className="flex shrink-0 items-center gap-5">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight">ClearCache</h1>
+            <p className="text-xs text-fg-muted">큰 폴더를 찾아 지워도 되는지 판정하고, 고른 것만 격리합니다.</p>
+          </div>
+          <nav aria-label="화면" className="flex rounded-md border border-line-control text-sm">
+            {(["scan", "quarantine"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={view === v}
+                onClick={() => (v === "quarantine" ? openQuarantine() : setView("scan"))}
+                className={`px-3 py-1 tabular-nums first:rounded-l-md last:rounded-r-md focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus ${
+                  view === v ? "bg-surface-sunken font-medium text-fg" : "text-fg-secondary hover:bg-control-hover"
+                }`}
+              >
+                {v === "scan" ? "스캔" : `격리함 (${formatBytes(overview?.taking_bytes ?? 0)})`}
+              </button>
+            ))}
+          </nav>
         </div>
-        <div className="flex min-w-0 items-center gap-3">
+        {view === "scan" && <div className="flex min-w-0 items-center gap-3">
           <TargetPicker targets={targets} selected={selected} disabled={walking} onSelect={setSelected} />
           {busy && (
             <button
@@ -192,18 +351,58 @@ function App() {
             <button
               type="button"
               onClick={start}
-              disabled={targets.length === 0}
+              disabled={targets.length === 0 || job != null}
               className="shrink-0 rounded-md bg-primary px-3.5 py-1.5 text-sm font-medium text-fg-on-primary hover:bg-primary-hover disabled:bg-primary-disabled"
             >
               스캔
             </button>
           )}
-        </div>
+        </div>}
       </header>
 
-      {busy && <ProgressBar progress={progress} expectedBytes={phase === "walking" ? expectedBytes : null} />}
+      {view === "scan" && busy && <ProgressBar progress={progress} expectedBytes={phase === "walking" ? expectedBytes : null} />}
+      {job?.kind === "quarantine" && (
+        <QuarantineProgress done={job.done} rows={job.rows} stopping={job.stopping} onStop={stopQuarantine} />
+      )}
+      {job?.kind === "purge" && (
+        <div className="border-b border-line bg-surface px-6 py-2 text-sm tabular-nums text-busy" role="status" aria-busy="true">
+          완전 삭제 중 · 지운 파일·폴더 {job.deleted}개 · 남은 항목 {job.itemsLeft + 1}개 / {job.entries}개
+        </div>
+      )}
 
-      {result && result.summary.categories.length > 0 && (
+      {view === "quarantine" && (
+        <main className="flex min-h-0 flex-1 flex-col p-6">
+          {error && (
+            <div className="mb-4 rounded-md border border-error-border bg-error-bg px-3 py-2 text-sm text-error-fg">{error}</div>
+          )}
+          {blockedLine && <Notice>{blockedLine}</Notice>}
+          {outcome && (
+            <div
+              className={`mb-3 rounded border px-2.5 py-1.5 text-xs ${outcome.error ? "border-warn-border bg-warn-bg text-warn-fg" : "border-line bg-surface text-fg-body"}`}
+              role="status"
+            >
+              <p className="tabular-nums">{outcome.text}</p>
+              {outcome.lines.map((l) => (
+                <p key={l} className="mt-0.5 break-all">
+                  {l}
+                </p>
+              ))}
+            </div>
+          )}
+          {overview ? (
+            <QuarantineView
+              overview={overview}
+              locked={job != null || blockedLine != null}
+              onRestore={(e) => restore(e, "original")}
+              onPurge={setPurgeAsk}
+            />
+          ) : (
+            <div className="px-3 py-16 text-center text-sm text-fg-muted">격리함을 읽는 중입니다…</div>
+          )}
+        </main>
+      )}
+
+      {view === "scan" && result && result.summary.categories.length > 0 && (
         <CategoryStrip
           categories={result.summary.categories}
           nodes={result.nodes}
@@ -214,10 +413,20 @@ function App() {
         />
       )}
 
-      <main className="flex min-h-0 flex-1 flex-col p-6">
+      {view === "scan" && <main className="flex min-h-0 flex-1 flex-col p-6">
         {error && (
           <div className="mb-4 rounded-md border border-error-border bg-error-bg px-3 py-2 text-sm text-error-fg">{error}</div>
         )}
+        {blockedLine && <Notice>{blockedLine}</Notice>}
+        {showOld && overview && (
+          <Notice>
+            {sevenDayText(overview.old_count, overview.old_bytes)}{" "}
+            <button type="button" onClick={openQuarantine} className="rounded underline focus-visible:outline-2 focus-visible:outline-focus">
+              격리함 보기
+            </button>
+          </Notice>
+        )}
+        {moved && <QuarantineResult summary={moved} onClose={() => setMoved(null)} />}
         {result?.summary.rules_failed && <Notice>{RULES_FAILED_LINE}</Notice>}
         {result && filter && (
           <FilterBanner
@@ -257,16 +466,42 @@ function App() {
             </div>
           )}
         </div>
-      </main>
+      </main>}
 
-      {result && (
+      {view === "scan" && result && (
         <SelectionBar
           selection={sel}
-          readOnly={result.nodes[0]?.read_only_volume ?? false}
+          readOnly={readOnly}
           onClearAuto={() => send("clear_auto_selection", {})}
+          quarantine={moveButton}
+          takingBytes={overview?.taking_bytes ?? 0}
+          onQuarantine={() => setConfirmMove(true)}
+          onOpenQuarantine={openQuarantine}
         />
       )}
-      {result && <Summary summary={result.summary} />}
+      {view === "scan" && result && <Summary summary={result.summary} />}
+      {confirmMove && <ConfirmQuarantine count={movedCount} onCancel={() => setConfirmMove(false)} onConfirm={runQuarantine} />}
+      {purgeAsk && <ConfirmPurge entries={purgeAsk} onCancel={() => setPurgeAsk(null)} onConfirm={() => purge(purgeAsk)} />}
+      {conflict && (
+        <RestoreConflict
+          entry={conflict.entry}
+          name={conflict.name}
+          onCancel={() => setConflict(null)}
+          onSideBySide={() => restore(conflict.entry, "side_by_side")}
+          onPurgeCopy={() => {
+            setPurgeAsk([conflict.entry]);
+            setConflict(null);
+          }}
+        />
+      )}
+      {elsewhere && (
+        <RestoreElsewhere
+          entry={elsewhere.entry}
+          why={elsewhere.why}
+          onCancel={() => setElsewhere(null)}
+          onPick={() => restore(elsewhere.entry, "pick_location")}
+        />
+      )}
       {modal && result && (
         <WarningModal
           node={modal.node}
