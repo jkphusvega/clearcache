@@ -561,8 +561,13 @@ impl ScanResult {
 
     /// Row `id` went to quarantine: it cannot be selected again in this scan.
     pub fn mark_quarantined(&mut self, id: u32) {
+        self.set_blocked(id, Some(tree::Blocked::Quarantined));
+    }
+
+    /// Row `id`'s block, put back as it was when its quarantine was restored.
+    pub fn set_blocked(&mut self, id: u32, blocked: Option<tree::Blocked>) {
         if let Some(n) = self.nodes.get_mut(id as usize) {
-            n.blocked = Some(tree::Blocked::Quarantined);
+            n.blocked = blocked;
         }
     }
 

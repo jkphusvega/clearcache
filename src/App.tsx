@@ -247,6 +247,9 @@ function App() {
     try {
       const r = await invoke<Restored>("restore_item", { entryId: entry.id, how });
       setOutcome({ text: `복원했습니다${r.renamed ? " (이름을 바꿔 나란히 둠)" : ""}: ${r.path}`, lines: [], error: false });
+      // Back in its place, its row can be checked again without a new scan (Rust's result).
+      const fresh = await invoke<ScanResult | null>("get_scan_result");
+      if (fresh && fresh.summary.generation === shownGen.current) setResult(fresh);
     } catch (e) {
       const re = asRestoreError(e);
       if (re?.kind === "conflict") setConflict({ entry, name: re.name });
@@ -473,6 +476,7 @@ function App() {
           selection={sel}
           readOnly={readOnly}
           onClearAuto={() => send("clear_auto_selection", {})}
+          onClearAll={() => send("clear_selection", {})}
           quarantine={moveButton}
           takingBytes={overview?.taking_bytes ?? 0}
           onQuarantine={() => setConfirmMove(true)}

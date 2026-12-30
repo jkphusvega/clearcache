@@ -413,3 +413,66 @@ fn s12_an_item_scanned_through_a_short_name_is_recorded_long() {
     assert_eq!(restored.path, long.join(NPM));
     assert!(long.join(NPM).join("b.bin").exists());
 }
+
+// ----- 사용자 2026-12-30: a restored row is back without a new scan -----
+
+fn blocked_of(fx: &Fx, rel: &str) -> Option<crate::core::scan::tree::Blocked> {
+    fx.session.result().unwrap().nodes[fx.id(rel) as usize]
+        .blocked
+        .clone()
+}
+
+/// Restored to its place under its own name: the row (and the rows below it) are as before
+/// the move, it can be checked and quarantined again in the same scan.
+#[test]
+fn restored_to_its_place_the_row_can_be_quarantined_again() {
+    use crate::core::scan::tree::Blocked;
+    let fx = scan(|h| write_file(&h.join(r"stuff\sub\a.bin"), 100));
+    let below = r"stuff\sub";
+    let was = blocked_of(&fx, below);
+    let r = fx.quarantine(&["stuff"]);
+    assert_eq!(r.moved(), 1, "{:?}", r.items);
+    let id = fx.store().entries().unwrap()[0].id;
+    assert_eq!(blocked_of(&fx, "stuff"), Some(Blocked::Quarantined));
+    assert_eq!(blocked_of(&fx, below), Some(Blocked::Quarantined));
+    restore_as(&fx, id, How::Original).unwrap();
+    assert_eq!(blocked_of(&fx, "stuff"), None);
+    assert_eq!(blocked_of(&fx, below), was, "the row below is as before");
+    let r = fx.quarantine(&["stuff"]);
+    assert_eq!(r.moved(), 1, "{:?}", r.items);
+    assert_eq!(fx.store().entries().unwrap().len(), 2);
+}
+
+/// Restored beside a folder of the same name: not where the scan saw it, so the row stays
+/// "격리함으로 옮김" until a new scan.
+#[test]
+fn restored_side_by_side_the_row_stays_moved() {
+    let (fx, id) = held_npm();
+    fs::create_dir_all(fx.path(NPM)).unwrap();
+    let r = restore_as(&fx, id, How::SideBySide).unwrap();
+    assert!(r.renamed);
+    assert_eq!(
+        blocked_of(&fx, NPM),
+        Some(crate::core::scan::tree::Blocked::Quarantined)
+    );
+}
+
+/// [선택 모두 해제] unchecks the user's own rows and the "자동" ones.
+#[test]
+fn clear_all_unchecks_every_row() {
+    let fx = scan(npm);
+    fx.select(&[fx.id(NPM)]);
+    assert_eq!(
+        crate::core::selection::view(&fx.session)
+            .unwrap()
+            .total
+            .selected,
+        1
+    );
+    let v = crate::core::selection::clear_all(&fx.session, fx.gen).unwrap();
+    assert_eq!(v.total.selected, 0);
+    assert!(
+        crate::core::selection::clear_all(&fx.session, fx.gen + 1).is_err(),
+        "another scan's press"
+    );
+}

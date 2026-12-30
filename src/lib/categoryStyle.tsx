@@ -15,9 +15,13 @@ interface CategoryStyle {
   pattern?: CSSProperties;
 }
 
+// A 14px tile of 135° stripes: they repeat every 7px across, a whole pixel count, so every
+// stripe lands on the pixel grid the same way. A repeating gradient of 3px + 2px repeats every
+// 7.07px across and its stripes come out uneven (사용자 2026-12-30).
 const HATCH: CSSProperties = {
   backgroundImage:
-    "repeating-linear-gradient(135deg, var(--color-strip-protected) 0 3px, var(--color-strip-neutral-tint) 3px 5px)",
+    "linear-gradient(135deg, var(--color-strip-protected) 30%, var(--color-strip-neutral-tint) 30% 50%, var(--color-strip-protected) 50% 80%, var(--color-strip-neutral-tint) 80%)",
+  backgroundSize: "14px 14px",
 };
 
 export const CATEGORY_STYLE: Record<Category, CategoryStyle> = {

@@ -366,15 +366,18 @@ pub fn quarantine(
     if reconcile {
         report.reconciled = Some(store::reconcile(&store, &w, &folder));
     }
-    let mut moved: Vec<u32> = report
+    let moved: Vec<(u32, i64)> = report
         .items
         .iter()
-        .filter(|i| matches!(i.outcome, ItemOutcome::Moved { .. }))
-        .map(|i| i.row)
+        .filter_map(|i| match i.outcome {
+            ItemOutcome::Moved { entry_id, .. } => Some((i.row, entry_id)),
+            _ => None,
+        })
         .collect();
-    moved.dedup();
     selection::quarantined(session, req.generation, &moved);
-    report.moved_rows = moved;
+    let mut rows: Vec<u32> = moved.iter().map(|(r, _)| *r).collect();
+    rows.dedup();
+    report.moved_rows = rows;
     Ok(report)
 }
 

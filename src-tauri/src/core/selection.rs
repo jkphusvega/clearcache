@@ -20,7 +20,7 @@
 //! Paths come only from `ScanResult::roots` (`targets`), never from the screen (T5 audit 1).
 
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::accounting::{
@@ -276,6 +276,10 @@ pub struct Selection {
     max_depth: usize,
     /// Kept-key cap before the total is recounted on disk (D18); tests lower it.
     cap: usize,
+    /// Rows this scan moved to quarantine, by row: the records still held, and what the rows
+    /// they blocked were before. When the last one is restored to its original place the rows
+    /// come back as they were (사용자 2026-12-30: no new scan needed).
+    held: HashMap<u32, Held>,
     /// Tests: hold the worker so several jobs can queue up first.
     paused: bool,
     #[cfg(test)]
@@ -341,6 +345,7 @@ impl Selection {
             sync: o.sync,
             max_depth: o.max_depth,
             cap: SHARED_KEYS_CAP,
+            held: HashMap::new(),
             paused: o.paused,
             #[cfg(test)]
             ran: Vec::new(),
@@ -902,6 +907,18 @@ pub fn toggle_group(
     })
 }
 
+/// [선택 모두 해제]: unchecks every row, the user's own and the "자동" ones (사용자 2026-12-30).
+pub fn clear_all(session: &Arc<ScanSession>, generation: u64) -> Result<SelectionView, Refusal> {
+    change(session, generation, |sel, _| {
+        let all: Vec<u32> = sel.rows.keys().copied().collect();
+        for id in all {
+            sel.remove(id);
+        }
+        sel.auto_notice = false;
+        Ok(())
+    })
+}
+
 /// [미리 고른 것 해제] (3B): unchecks the rows still marked "자동"; the user's own stay.
 pub fn clear_auto(session: &Arc<ScanSession>, generation: u64) -> Result<SelectionView, Refusal> {
     change(session, generation, |sel, _| {
@@ -1017,11 +1034,19 @@ pub fn claim_for_quarantine(
         .collect())
 }
 
-/// After a quarantine job: the moved rows, and every row below them, become "격리함으로
-/// 옮김" in the result and the selection; they leave the selection and cannot be checked again
-/// in this scan. Called before the job flag drops. The view is sent, and a recount of the
-/// rows still selected starts if the total needs one.
-pub fn quarantined(session: &Arc<ScanSession>, generation: u64, moved: &[u32]) {
+/// A row moved to quarantine in this scan: its records still held, and what it and the rows
+/// below it were blocked by before (in the result, in the selection).
+struct Held {
+    entries: HashSet<i64>,
+    before: Vec<(u32, Option<Blocked>, Option<Blocked>)>,
+}
+
+/// After a quarantine job: the moved rows (with the record each move made), and every row
+/// below them, become "격리함으로 옮김" in the result and the selection; they leave the
+/// selection and cannot be checked again unless restored to their place (`restored`). Called
+/// before the job flag drops. The view is sent, and a recount of the rows still selected
+/// starts if the total needs one.
+pub fn quarantined(session: &Arc<ScanSession>, generation: u64, moved: &[(u32, i64)]) {
     if moved.is_empty() {
         return;
     }
@@ -1030,24 +1055,40 @@ pub fn quarantined(session: &Arc<ScanSession>, generation: u64, moved: &[u32]) {
         let Some(sel) = slot.as_mut().filter(|s| s.generation == generation) else {
             return;
         };
-        let gone: Vec<u32> = (0..sel.info.len() as u32)
-            .filter(|id| moved.contains(id) || moved.iter().any(|m| sel.is_below(*id, *m)))
-            .collect();
-        {
-            let mut result = session.result.lock().unwrap();
-            if let Some(r) = result
-                .as_mut()
-                .filter(|r| r.summary.generation == generation)
-            {
-                for id in &gone {
-                    r.mark_quarantined(*id);
-                }
+        let mut guard = session.result.lock().unwrap();
+        let mut result = guard
+            .as_mut()
+            .filter(|r| r.summary.generation == generation);
+        for &(row, entry) in moved {
+            if let Some(h) = sel.held.get_mut(&row) {
+                // Another member of the same Temp row.
+                h.entries.insert(entry);
+                continue;
             }
+            let gone: Vec<u32> = (0..sel.info.len() as u32)
+                .filter(|id| *id == row || sel.is_below(*id, row))
+                .filter(|id| sel.info[*id as usize].blocked != Some(Blocked::Quarantined))
+                .collect();
+            let mut before = Vec::with_capacity(gone.len());
+            for id in gone {
+                let in_result = result.as_mut().and_then(|r| {
+                    let was = r.nodes.get(id as usize).and_then(|n| n.blocked.clone());
+                    r.mark_quarantined(id);
+                    was
+                });
+                sel.remove(id);
+                let in_sel = sel.info[id as usize].blocked.replace(Blocked::Quarantined);
+                before.push((id, in_result, in_sel));
+            }
+            sel.held.insert(
+                row,
+                Held {
+                    entries: HashSet::from([entry]),
+                    before,
+                },
+            );
         }
-        for id in &gone {
-            sel.remove(*id);
-            sel.info[*id as usize].blocked = Some(Blocked::Quarantined);
-        }
+        drop(guard);
         sel.refresh_total(session);
         (sel.view(), claim_worker(sel))
     };
@@ -1055,6 +1096,50 @@ pub fn quarantined(session: &Arc<ScanSession>, generation: u64, moved: &[u32]) {
     if spawn {
         spawn_worker(session.clone(), generation);
     }
+}
+
+/// After record `entry` was restored to its original place: once every record its row moved
+/// is back, the row and those below it are as they were before the move, in the result and the
+/// selection, and can be checked again in this scan. Quarantine checks each item again anyway
+/// (the same file ID: a rename keeps it). Whether a row came back; the view is sent then.
+pub fn restored(session: &Arc<ScanSession>, entry: i64) -> bool {
+    let (generation, view) = {
+        let mut slot = session.selection.lock().unwrap();
+        let Some(sel) = slot.as_mut() else {
+            return false;
+        };
+        let Some(row) = sel
+            .held
+            .iter()
+            .find(|(_, h)| h.entries.contains(&entry))
+            .map(|(r, _)| *r)
+        else {
+            return false;
+        };
+        let h = sel.held.get_mut(&row).expect("found");
+        h.entries.remove(&entry);
+        if !h.entries.is_empty() {
+            return false;
+        }
+        let h = sel.held.remove(&row).expect("found");
+        {
+            let mut result = session.result.lock().unwrap();
+            if let Some(r) = result
+                .as_mut()
+                .filter(|r| r.summary.generation == sel.generation)
+            {
+                for (id, was, _) in &h.before {
+                    r.set_blocked(*id, was.clone());
+                }
+            }
+        }
+        for (id, _, was) in h.before {
+            sel.info[id as usize].blocked = was;
+        }
+        (sel.generation, sel.view())
+    };
+    session.emit(generation, EventBody::Selection(view));
+    true
 }
 
 /// Sends the current view again (after a `Changed` refusal).

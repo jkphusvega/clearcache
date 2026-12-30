@@ -11,6 +11,8 @@ interface Props {
   selection: SelectionIndex;
   readOnly: boolean;
   onClearAuto: () => void;
+  /** [선택 모두 해제]: every checked row, the user's own too. */
+  onClearAll: () => void;
   /** M4: the button's label and, when off, why. */
   quarantine: ButtonState;
   takingBytes: number;
@@ -20,9 +22,15 @@ interface Props {
 
 const LINK = "rounded underline hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus";
 
-export function SelectionBar({ selection, readOnly, onClearAuto, quarantine, takingBytes, onQuarantine, onOpenQuarantine }: Props) {
+export function SelectionBar({ selection, readOnly, onClearAuto, onClearAll, quarantine, takingBytes, onQuarantine, onOpenQuarantine }: Props) {
   const t = selectionBarText(selection.total, readOnly);
   const notice = !readOnly && selection.autoNotice && selection.autoCount > 0;
+  const any = !readOnly && selection.total.selected + selection.total.calculating > 0;
+  const clearAll = (
+    <button type="button" onClick={onClearAll} className={LINK}>
+      선택 모두 해제
+    </button>
+  );
   const off = quarantine.disabled;
   const button = (
     // aria-disabled, not disabled: it stays focusable so its reason can be read (DESIGN.md 키보드).
@@ -43,13 +51,16 @@ export function SelectionBar({ selection, readOnly, onClearAuto, quarantine, tak
     <section aria-label="선택 합계" className="flex min-h-14 items-center justify-between gap-4 border-t border-line bg-surface px-6 py-2">
       <div className="min-w-0" role="status">
         <p className={`text-sm tabular-nums ${t.empty ? "text-fg-muted" : "font-medium text-fg"}`}>{t.main}</p>
-        {notice && (
+        {notice ? (
           <p className="mt-0.5 text-xs text-fg-secondary">
             {autoNoticeText(selection.autoCount)} ·{" "}
             <button type="button" onClick={onClearAuto} className={LINK}>
               미리 고른 것 해제
-            </button>
+            </button>{" "}
+            · {clearAll}
           </p>
+        ) : (
+          any && <p className="mt-0.5 text-xs text-fg-secondary">{clearAll}</p>
         )}
       </div>
       <div className="flex shrink-0 items-center gap-3">

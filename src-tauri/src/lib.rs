@@ -43,6 +43,7 @@ pub fn run() {
             commands::toggle_select,
             commands::toggle_group,
             commands::clear_auto_selection,
+            commands::clear_selection,
             commands::get_selection,
             commands::quarantine_selected,
             commands::cancel_quarantine,

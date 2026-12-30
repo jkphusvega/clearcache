@@ -172,6 +172,15 @@ pub fn toggle_group(
     selection::toggle_group(session.inner(), generation, group_id)
 }
 
+/// [선택 모두 해제].
+#[tauri::command]
+pub fn clear_selection(
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<SelectionView, Refusal> {
+    selection::clear_all(session.inner(), generation)
+}
+
 /// [미리 고른 것 해제] (3B).
 #[tauri::command]
 pub fn clear_auto_selection(
@@ -526,6 +535,7 @@ mod tests {
             &["id: u32", "generation: u64", "checked: bool"],
         ),
         ("toggle_group", &["group_id: u32", "generation: u64"]),
+        ("clear_selection", &["generation: u64"]),
         ("clear_auto_selection", &["generation: u64"]),
         ("get_selection", &[]),
         ("get_scan_result", &[]),

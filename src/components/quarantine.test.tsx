@@ -51,6 +51,7 @@ describe("selection bar quarantine button (7. 화면)", () => {
         selection={selected}
         readOnly={false}
         onClearAuto={vi.fn()}
+        onClearAll={vi.fn()}
         quarantine={{ label: "선택 항목 격리 (2.0 GB)" }}
         takingBytes={3 * GIB}
         onQuarantine={onQuarantine}
@@ -72,6 +73,7 @@ describe("selection bar quarantine button (7. 화면)", () => {
         selection={EMPTY_SELECTION}
         readOnly={false}
         onClearAuto={vi.fn()}
+        onClearAll={vi.fn()}
         quarantine={{ label: "선택 항목 격리 (0 B)", disabled: "고른 항목이 없습니다" }}
         takingBytes={0}
         onQuarantine={onQuarantine}
@@ -83,6 +85,7 @@ describe("selection bar quarantine button (7. 화면)", () => {
     expect(document.getElementById(b.getAttribute("aria-describedby")!)!.textContent).toBe("고른 항목이 없습니다");
     await user.click(b);
     expect(onQuarantine).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "선택 모두 해제" })).toBeNull();
   });
 });
 

@@ -133,6 +133,10 @@ pub fn restore(
     let w = guard::begin().map_err(refused)?;
     let store = Store::open(&env.db).map_err(refused)?.store;
     let out = run(session, env, &w, &store, entry_id, how, picker);
+    // Back where the scan saw it, under its own name: its row can be checked again.
+    if matches!(&out, Ok(r) if how == How::Original && !r.renamed) {
+        crate::core::selection::restored(session, entry_id);
+    }
     if let Err(e) = &out {
         if *e != RestoreError::Cancelled {
             let path = store
