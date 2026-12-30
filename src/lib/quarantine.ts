@@ -40,8 +40,15 @@ export function quarantineButton(total: TotalView, readOnly: boolean, blocked: s
   return { label, disabled };
 }
 
-export function takingText(bytes: number): string {
-  return `격리함: ${formatBytes(bytes)} (아직 공간 차지 중)`;
+/** `null`: the records were not read (run as administrator, or they cannot be opened), so
+ *  how much the quarantine takes is not known and no number is shown. */
+export function takingText(bytes: number | null): string {
+  return bytes == null ? "격리함: 크기 모름" : `격리함: ${formatBytes(bytes)} (아직 공간 차지 중)`;
+}
+
+/** The top bar's [격리함] tab: its size only when the records were read. */
+export function quarantineTabText(bytes: number | null): string {
+  return bytes == null ? "격리함" : `격리함 (${formatBytes(bytes)})`;
 }
 
 export function confirmQuarantineText(count: number): string {

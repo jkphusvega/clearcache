@@ -15,7 +15,8 @@ interface Props {
   onClearAll: () => void;
   /** M4: the button's label and, when off, why. */
   quarantine: ButtonState;
-  takingBytes: number;
+  /** `null` when the records were not read. */
+  takingBytes: number | null;
   onQuarantine: () => void;
   onOpenQuarantine: () => void;
 }

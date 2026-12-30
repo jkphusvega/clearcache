@@ -33,8 +33,7 @@ import type { SortKey } from "./lib/sortTree";
 import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
 import { SelectionBar } from "./components/SelectionBar";
 import { WarningModal } from "./components/WarningModal";
-import { formatBytes } from "./lib/format";
-import { asRestoreError, purgeOutcomeText, quarantineButton, receiptLine, restoreErrorText, sevenDayText } from "./lib/quarantine";
+import { asRestoreError, purgeOutcomeText, quarantineButton, quarantineTabText, receiptLine, restoreErrorText, sevenDayText } from "./lib/quarantine";
 import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
 import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
@@ -311,6 +310,8 @@ function App() {
     target?.total_bytes != null && target.free_bytes != null ? target.total_bytes - target.free_bytes : null;
   const readOnly = result?.nodes[0]?.read_only_volume ?? false;
   const blockedLine = overview?.blocked ?? null;
+  // Unread records (administrator, or the file cannot be opened) give no size, not "0 B".
+  const takingBytes = overview == null ? 0 : overview.blocked ? null : overview.taking_bytes;
   const moveButton = quarantineButton(sel.total, readOnly, blockedLine, job != null);
   const movedCount = sel.total.selected;
   const showOld = !seenOld && overview != null && overview.old_count > 0;
@@ -334,7 +335,7 @@ function App() {
                   view === v ? "bg-surface-sunken font-medium text-fg" : "text-fg-secondary hover:bg-control-hover"
                 }`}
               >
-                {v === "scan" ? "스캔" : `격리함 (${formatBytes(overview?.taking_bytes ?? 0)})`}
+                {v === "scan" ? "스캔" : quarantineTabText(takingBytes)}
               </button>
             ))}
           </nav>
@@ -478,7 +479,7 @@ function App() {
           onClearAuto={() => send("clear_auto_selection", {})}
           onClearAll={() => send("clear_selection", {})}
           quarantine={moveButton}
-          takingBytes={overview?.taking_bytes ?? 0}
+          takingBytes={takingBytes}
           onQuarantine={() => setConfirmMove(true)}
           onOpenQuarantine={openQuarantine}
         />

@@ -233,4 +233,11 @@ describe("quarantine screen", () => {
     expect(screen.getByText("격리함이 비어 있습니다.")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "영수증" })).toBeNull();
   });
+
+  it("does not say it is empty when the records were not read", () => {
+    const blocked = { ...overview, blocked: "관리자 권한으로 실행되어 격리·복원·완전 삭제를 막았습니다", entries: [], receipts: [], taking_bytes: 0 };
+    render(<QuarantineView overview={blocked} locked={true} onRestore={vi.fn()} onPurge={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toBe("격리함 기록을 읽지 않아 항목을 보여 줄 수 없습니다.");
+    expect(screen.queryByText("격리함이 비어 있습니다.")).toBeNull();
+  });
 });

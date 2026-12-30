@@ -38,7 +38,9 @@ export function QuarantineView({ overview, locked, onRestore, onPurge }: Props) 
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm text-fg-body" role="status">
-          {overview.entries.length === 0
+          {overview.blocked
+            ? "격리함 기록을 읽지 않아 항목을 보여 줄 수 없습니다."
+            : overview.entries.length === 0
             ? "격리함이 비어 있습니다."
             : `${overview.entries.length}개 항목 · ${formatBytes(overview.taking_bytes)} 차지 중`}
         </p>

@@ -8,11 +8,13 @@ import {
   jobResult,
   purgeOutcomeText,
   quarantineButton,
+  quarantineTabText,
   receiptLine,
   restoreErrorText,
   sevenDayText,
   skipText,
   statusText,
+  takingText,
 } from "./quarantine";
 
 const GIB = 2 ** 30;
@@ -109,6 +111,15 @@ describe("quarantine list", () => {
 
   it("tells about old items", () => {
     expect(sevenDayText(3, 5 * GIB)).toBe("격리한 지 7일이 지난 항목 3개(5.0 GB)는 비워도 됩니다");
+  });
+});
+
+describe("quarantine size", () => {
+  it("is not a number when the records were not read", () => {
+    expect(takingText(GIB)).toBe("격리함: 1.0 GB (아직 공간 차지 중)");
+    expect(takingText(null)).toBe("격리함: 크기 모름");
+    expect(quarantineTabText(0)).toBe("격리함 (0 B)");
+    expect(quarantineTabText(null)).toBe("격리함");
   });
 });
 
