@@ -1,6 +1,6 @@
 # 잔여 앱 데이터 찾기 (M4b) — 구현 계획
 
-> **상태: 계획만 있음(2026-12-28 작성). M4(격리함) 다음, M5(AI) 전에 한다.** 사용자 요청(2026-12-28): "AppData\Local이나 LocalLow에 게임을 설치했다가 지워도 데이터 폴더가 남는다. 그런 것도 구별해서 지울 수 있게." 이 문서는 구별에 필요한 것 전부(설치 목록 수집, 이름 맞추기, 판정, 화면, 격리 직전 재검사)와 조심할 점을 정한다. 시작하기 전에 eng 리뷰(`/plan-eng-review`)를 한 번 거친다.
+> **상태: L0 eng 리뷰 끝(2026-12-30, 아래 "Eng 리뷰"), 구현 중(브랜치 `m4b`). M4(격리함) 다음, M5(AI) 전에 한다.** 사용자 요청(2026-12-28): "AppData\Local이나 LocalLow에 게임을 설치했다가 지워도 데이터 폴더가 남는다. 그런 것도 구별해서 지울 수 있게." 이 문서는 구별에 필요한 것 전부(설치 목록 수집, 이름 맞추기, 판정, 화면, 격리 직전 재검사)와 조심할 점을 정한다. 시작하기 전에 eng 리뷰(`/plan-eng-review`)를 한 번 거친다.
 
 ## 목표와 범위
 
@@ -58,7 +58,7 @@ SPEC "판정 우선순위"(안전 규칙 → 규칙 DB → AI → 모름)는 그
 | Epic | `%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`(JSON) | `DisplayName`, `AppName`, `InstallLocation` | 있으면 핵심 |
 | GOG | `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\*` | `gameName`, `path`, `exe` | 있으면 핵심 |
 | Ubisoft Connect | `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\*` | `InstallDir` | 있으면 핵심 |
-| 스토어 앱 | `PackageManager.FindPackagesForUser("")`(WinRT) | 표시 이름, 게시자 표시 이름, 패키지 패밀리 이름 | 보조(이름만) |
+| 스토어 앱 | `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\*`(WinRT 대신, eng 리뷰 C1) | 패키지 이름, `DisplayName`(리소스 참조면 버림) | 보조(이름만) |
 | 시작 메뉴 바로 가기 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs`, `%ProgramData%\…\Start Menu\Programs`의 `.lnk`(`IShellLinkW`로 대상 풀기, 개수·시간 상한) | 바로 가기 이름, 대상 exe 경로 | 보조 |
 | 패키지 관리자 | `%USERPROFILE%\scoop\apps\*`(+`%SCOOP%`), `%LOCALAPPDATA%\Microsoft\WinGet\Packages\*`, `%ProgramData%\chocolatey\lib\*` | 폴더 이름 | 보조 |
 | 실행 중 프로세스 | Toolhelp32 + `QueryFullProcessImageNameW` | exe 경로·이름 | 보조(포터블 앱 단서) |
@@ -68,7 +68,8 @@ SPEC "판정 우선순위"(안전 규칙 → 규칙 DB → AI → 모름)는 그
 - **잘못된 설치 위치 거르기**(R2-15 확장): `InstallLocation`·`DisplayIcon`·`UninstallString`에서 얻은 폴더는 다음 경우 버린다. 드라이브 루트, 사용자 폴더 루트, 기준 폴더 자체(`%LOCALAPPDATA%`·`%APPDATA%`·LocalLow·`Program Files`), `C:\Windows` 아래(`Installer\{GUID}`, `System32\msiexec.exe` 포함), 공유 회사 상위 폴더(바로 아래에 다른 앱 설치 위치가 둘 이상인 폴더). 잘못 설치한 앱이 `InstallLocation = C:\`를 적어도, 모든 폴더가 "설치 폴더"로 막히거나 엉뚱하게 이어지지 않게 하기 위해서다. 버린 개수는 요약에 남긴다.
 - 경로 값은 `REG_EXPAND_SZ`를 펼치고, 따옴표와 인자(`"C:\x\app.exe",0`, `/uninstall`)를 떼고, `paths::resolve`(8.3 펼침, `\\?\Volume{…}` → 드라이브 문자)로 바꾼 뒤 `CanonPath`로 비교한다. 해석하지 못한 값은 그 항목의 경로 근거만 버린다. 이름 근거는 남긴다.
 - **시간 상한**: 인벤토리 전체는 5초 안에 끝나야 한다. 넘으면 남은 소스를 `Failed(시간 초과)`로 둔다. 바로 가기 풀기는 최대 2,000개, 1초다. 스캔(walk)이 인벤토리를 기다리지 않게 둘을 나란히 돌린다.
-- **결과를 늦추지 않는다(감사 P-6)**: walk가 끝났을 때 인벤토리가 아직이면 최대 1초만 기다리고, 그래도 아니면 결과를 먼저 보인다. 이때 후보 행은 "판단 못함: 설치 목록 확인 중"이고 설치 폴더 차단은 아직 없다. 인벤토리가 끝나면 주석과 `InstalledApp` 차단(상위 전파 포함)을 새 이벤트(`AppLinks`)로 보내고, 선택(T11)은 그 행과 상위의 선택 불가 이유를 갱신한다. 이미 체크된 행이 새로 막히면 체크를 풀고 알림 줄에 이유를 보인다. 인벤토리가 끝나기 전에는 후보 행과 그 상위를 선택할 수 없다(막는 쪽).
+- **결과를 오래 늦추지 않는다(감사 P-6, eng 리뷰 A1로 바꿈)**: walk가 끝났을 때 인벤토리가 아직이면 **인벤토리의 마감(스캔 시작 + 5초)까지만** 기다린다. 마감을 넘기면 남은 소스는 `Failed(시간 초과)`이고, "설치 흔적 없음"과 설치 폴더 차단 없이 결과를 보인다(지금과 같은 상태). 늦은 이벤트(`AppLinks`)와 선택 재차단은 만들지 않는다.
+- **필요한 스캔에서만 모은다(eng 리뷰 A2)**: 스캔 루트가 기준 폴더 하나라도 품거나 그 안일 때만 모은다.
 
 ## 이름 맞추기
 
@@ -137,7 +138,7 @@ M4 격리 ─ apps::inventory::collect ─ apps::link::recheck(고를 때 상태
 - `rules/apps.json`(내장 데이터, `rules.json`처럼 버전·라이선스 표기, M5부터 SQLite로 갱신): `vendor_containers`, `skip`, `generic`, `aliases`, `unsupported_launchers`(감지 경로), `save_patterns`. 읽기에 실패하면 기능 전체를 끈다(표시 없음, 지금과 같음). 규칙 파일 실패 처리(감사 C-2)와 같은 쪽이다.
 - **스캔 연결**: `ScanConfig.apps: Option<AppsConfig>`(`min_bytes`, `idle_days`, 기준 폴더). walk는 후보 자리(위치로만 정함)의 폴더를 `min_bytes` 이상이면 노드로 남기고, 후보마다 실행 파일 수·세이브 수를 센다(`NodeFacts`에 필드 추가). 인벤토리는 `walk_phase`가 시작할 때 다른 스레드에서 모으고, tidy 전에 `join`한다(시간 상한 안에서). `judge`는 바꾸지 않는다. 판정 뒤 `link::annotate`가 `FlatNode.app_link`를 채우고, 설치 폴더면 `blocked = Some(Blocked::InstalledApp)`와 `action = uninstall_app`을 넣는다(칸 계산 전에).
 - `ScanSummary.apps: Option<AppsSummary { sources, unsupported_launchers, dropped_paths, no_trace_count, no_trace_bytes }>`. 스캔 기록(`append_scan_log`)에는 소스 상태와 개수만 남기고 앱 이름은 남기지 않는다.
-- **선택(T11)과의 관계**: `selection::start`의 선택 불가 이유에 `InstalledApp`(그 행)과 그 상위 전파가 더해진다. 인벤토리가 늦게 끝나면 `AppLinks`가 선택 불가 이유를 갱신한다(위 "결과를 늦추지 않는다"). 자동 체크 대상은 내장 규칙 "안전"뿐이라 자동으로 빠진다. 잔여 모음 구역의 묶음 체크는 화면과 Rust 둘 다에서 거부한다(`Refusal::GroupNotAllowed`). 화면만 막으면 커맨드로 우회될 수 있다.
+- **선택(T11)과의 관계**: `selection::start`의 선택 불가 이유에 `InstalledApp`(그 행)과 `ContainsInstalledApp`(그 상위)이 더해진다(tidy가 정하므로 선택 코드는 그대로). 자동 체크 대상은 내장 규칙 "안전"뿐이라 자동으로 빠진다. 잔여 모음 구역에는 묶음 체크가 없다. Rust의 묶음은 규칙 묶음뿐이고 주석 대상(규칙 없음)은 거기 들 수 없으므로 커맨드로 우회할 길이 없다(eng 리뷰 A3, L5 테스트로 확인).
 - **동시성**: 인벤토리 스레드는 COM(`CoInitializeEx`, 바로 가기·WinRT)을 자기 스레드에서만 초기화한다. walk 풀(rayon)에서는 COM을 쓰지 않는다. 새 스캔이 시작되면 이전 인벤토리 결과는 세대로 버린다(D4와 같음). 취소 토큰을 인벤토리에도 넘긴다.
 
 ## 조심할 점 (전부)
@@ -167,13 +168,13 @@ M4 격리 ─ apps::inventory::collect ─ apps::link::recheck(고를 때 상태
 
 크기는 human / CC 기준 추정이다. 각 작업은 앞 작업에 의존한다(L3·L4는 나란히 가능).
 
-- [ ] **L0 (P1, ~2시간 / ~15분)** — eng 리뷰. 이 문서의 결정(핵심/보조 소스, 추가 확인 세 가지, 묶음 체크 금지, 재검사)을 확정하고 미결(아래)을 정한다.
+- [x] **L0 (P1, ~2시간 / ~15분)** — eng 리뷰. 이 문서의 결정(핵심/보조 소스, 추가 확인 세 가지, 묶음 체크 금지, 재검사)을 확정하고 미결(아래)을 정한다.
 - [ ] **L1 (P1, ~1일 / ~40분)** — `apps.json`(스키마, 버전, 라이선스), `AppEnv` 트레이트와 `FakeAppEnv`, `AppInventory` 타입, 소스 상태 모델. 테스트: 파일 읽기 실패 시 기능 꺼짐.
 - [ ] **L2 (P1, ~2일 / ~1시간)** — 핵심 소스: Uninstall(두 뷰·HKCU·MUI·경로 해석·R2-15 거르기), `Programs\*`, Steam(VDF 파서, 라이브러리, 외장 드라이브 `Partial`), Epic, GOG, Ubisoft. 테스트: 소스마다 정상·없음·깨짐·일부 실패, 엉터리 `InstallLocation` 표, VDF 무작위 입력에서 패닉 없음.
-- [ ] **L3 (P2, ~1일 / ~40분)** — 보조 소스: 스토어 앱(WinRT), 시작 메뉴 바로 가기(개수·시간 상한), scoop·winget·choco, 실행 중 프로세스, 지원하지 않는 런처 감지. 테스트: 시간 초과 시 실패 상태.
+- [ ] **L3 (P2, ~1일 / ~40분)** — 보조 소스: 스토어 앱(레지스트리, C1), 시작 메뉴 바로 가기(개수·시간 상한), scoop·winget·choco, 실행 중 프로세스, 지원하지 않는 런처 감지. 테스트: 시간 초과 시 실패 상태.
 - [ ] **L4 (P1, ~1일 / ~40분)** — `names.rs` 정규화·맞추기와 `link.rs` 판정. 테스트: 판정 표(경로 일치 → 설치 폴더와 상위 전파, 이름 단계마다 설치됨, 회사만 맞음, GUID·일반 이름 → 판단 못함, 최근 변경·실행 파일·핵심 소스 실패마다 "설치 흔적 없음"이 안 됨). 일부러 끄는 검사: 추가 확인 셋을 하나씩 빼면 각각 실패하는지.
-- [ ] **L5 (P1, ~1일 / ~40분)** — 스캔 연결: 후보 자리 노드 유지(`min_bytes`), 후보마다 실행 파일·세이브 수, 인벤토리 스레드와 `join`, `annotate`, `Blocked::InstalledApp`, `ScanSummary.apps`, 스캔 기록. 테스트(TestZone 픽스처 + `FakeAppEnv`): 가짜 LocalAppData·LocalLow 구조에서 표시 네 가지가 모두 나옴, 회사 폴더 요약, 보호·규칙 폴더에는 표시 없음, 기준 폴더 해석 실패 시 표시 없음, 노드 수·메모리 측정(검증 4-1 방식).
-- [ ] **L6 (P1, ~1일 / ~40분)** — 화면: 근거 줄, 모음 구역(묶음 체크 금지, 나눠 보여 주기), 주석 행은 "다시 묻지 않기"와 관계없이 늘 모달, 인벤토리 늦게 끝남(`AppLinks` 이벤트) 표시, 요약 줄 소스 상태, 툴팁, 경고 모달 문구·세이브 강한 경고, 설치 폴더 칸. Rust의 묶음 거부(`GroupNotAllowed`). Vitest.
+- [ ] **L5 (P1, ~1일 / ~40분)** — 스캔 연결: 후보 자리 노드 유지(`min_bytes`), 후보마다 실행 파일·세이브 수, 인벤토리 스레드와 마감까지 기다리기, `annotate`, `Blocked::InstalledApp`·`ContainsInstalledApp`(상위 전파), `ScanSummary.apps`, 스캔 기록. 테스트(TestZone 픽스처 + `FakeAppEnv`): 가짜 LocalAppData·LocalLow 구조에서 표시 네 가지가 모두 나옴, 회사 폴더 요약, 보호·규칙 폴더에는 표시 없음, 기준 폴더 해석 실패 시 표시 없음, 노드 수·메모리 측정(검증 4-1 방식).
+- [ ] **L6 (P1, ~1일 / ~40분)** — 화면: 근거 줄, 모음 구역(묶음 체크 금지, 나눠 보여 주기), 주석 행은 "다시 묻지 않기"와 관계없이 늘 모달, 요약 줄 소스 상태, 툴팁, 경고 모달 문구·세이브 강한 경고, 설치 폴더 칸. Vitest. (늦은 이벤트·Rust 묶음 거부는 없앰: eng 리뷰 A1·A3)
 - [ ] **L7 (P1, ~1일 / ~40분)** — M4 재검사 연결: 격리 요청마다 인벤토리 다시 모으기, `recheck`, 거부 이유, `action_log`. 테스트: 스캔 뒤 설치됨 → 거부, 재확인 실패 → "설치 흔적 없음"이었던 것만 거부.
 - [ ] **L8 (P1, ~2시간 / ~15분)** — 검증: 소유자 PC와 노트북에서 "설치 흔적 없음" 목록을 뽑아 **소유자가 하나씩 확인**한다. 합격 기준: 소유자가 지금 쓰는 앱의 폴더가 "설치 흔적 없음"으로 나온 경우 0건. 한 건이라도 있으면 원인(소스 누락, 이름 맞추기)을 고치고 다시 잰다. 인벤토리 시간, 후보 수, 메모리를 기록한다. 그 뒤 SPEC에 반영한다(판정 모델, 화면, S3 재검사, 개발 단계 표).
 
@@ -188,12 +189,141 @@ M3b 감사([docs/audits/2026-12-28-m3b.md](../audits/2026-12-28-m3b.md) 8절)의
 | P-3(낮음) M5 AI 판정 뒤 주석이 빠지고 등급이 오를 수 있음 | 대상에 출처 `ai` 포함, M5 요구사항(후보 자리는 AI도 "모름"보다 올리지 않음) |
 | P-4(낮음) 회사 폴더 판정과 walk의 데이터 흐름이 안 맞음 | "크기 기준과 노드 유지": walk는 두 단계를 남기고 tidy가 단위를 고름 |
 | P-5(낮음) "아무것도 새로 고를 수 없음" 원칙과 새 행이 충돌 | 원칙 문장을 "지금보다 위험하게 만들지 않음"으로, 모음 행·요약 띠 변화를 L5 테스트에 |
-| P-6(낮음) 재검사의 "설치됨" 뜻이 모호, 인벤토리가 결과를 늦춤 | "격리 직전 재검사": 상태 변화만 거부. "설치 목록": 최대 1초 기다린 뒤 결과 먼저, 주석은 `AppLinks` 이벤트로, 그 전에는 후보 행 선택 불가 |
+| P-6(낮음) 재검사의 "설치됨" 뜻이 모호, 인벤토리가 결과를 늦춤 | "격리 직전 재검사": 상태 변화만 거부. "설치 목록": 마감(스캔 시작 + 5초)까지만 기다림(eng 리뷰 A1에서 1초 + 늦은 이벤트를 바꿈) |
 
-## 미결 (L0에서 정함)
+## 미결 (L0에서 정함 → 아래 "Eng 리뷰"의 표)
 
 - U-L1: `idle_days` 기본값(90일 제안)과 `min_bytes`(100 MiB 제안). 설정 화면(M6)에서 바꿀 수 있게 할지.
 - U-L2: Roaming(`%APPDATA%`)을 처음부터 넣을지. Electron 앱 데이터가 많아 표시가 많아지지만, 설치된 앱과 잘 맞는다.
 - U-L3: Battle.net(`product.db`, protobuf)·EA app·Riot을 지원할지, 감지만 할지(지금 제안은 감지만).
 - U-L4: BAM(`HKLM\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings\<SID>`)을 관리자 없이 읽을 수 있으면, 마지막 실행 근거로 쓸지(Q1의 남은 조사).
 - U-L5: `Documents\My Games`, `Saved Games`(`FOLDERID_SavedGames`)는 개인 폴더·세이브라 후보에서 빼는 것을 제안. 보여 주기만 할지.
+
+## Eng 리뷰 (2026-12-30)
+
+대상: 이 문서(`docs/plans/leftover-app-data.md`). 리뷰어: `/plan-eng-review`(Claude), 위임 진행(사용자 2026-12-30 "정말 결정이 필요한 거 빼고 spec 계획대로"): 결정은 추천안으로 정하고 여기 남긴다. 외부 의견(Outside Voice)은 사용자가 건너뛰기로 정함(구현 뒤 감사 세션이 독립 검토).
+
+### 범위 기록 (Scope Challenge)
+
+- 결과: scope accepted as-is(기능 빼기 없음). 단, 아래 A1·A3으로 **구현 장치 둘을 줄인다**(늦은 `AppLinks` 이벤트, Rust 묶음 거부). 동작 약속은 그대로이거나 더 막는 쪽이다.
+- 복잡도: 새 Rust 파일 약 10개(`core/apps/{mod,env,vdf,names,link}.rs`, `sources/{uninstall,programs,steam,epic,gog,ubisoft,store,shortcuts,pkgmgr,process,launchers}.rs` 중 작은 것은 합침), 새 데이터 파일 1개(`rules/apps.json`), 고치는 기존 파일 약 10개(`paths.rs`, `scan/walk.rs`, `scan/tree.rs`, `scan/mod.rs`, `quarantine/mod.rs`, `commands.rs`, `types.ts`, `FolderTree`·경고 모달·요약 줄 화면 파일). [estimated]
+- 이미 있는 것:
+  - 레지스트리 읽기(`RegOpenKeyExW`·`RegEnumKeyExW`·`RegGetValueW`): `src-tauri/src/core/scan/syncroots.rs:434-600`.
+  - 프로세스 목록(Toolhelp32): `src-tauri/src/core/quarantine/mod.rs:1036-1060`.
+  - 알려진 폴더와 디버그 가짜 홈: `paths::known_folder`·`debug_folder`(`paths.rs:153-210`). LocalLow는 없음 → 추가.
+  - 판정 출처: `VerdictSource::None`(`rules/mod.rs:53`). `ai`는 M5에서 생긴다.
+  - 노드 유지 필터: `walk.rs:592-594`(`pinned || >= threshold || rule || keeps_rule_node`), tidy 유지 규칙: `tree.rs:290-335`.
+  - 선택 불가 이유와 `targets` 거부: `tree.rs:46-83`, `tree.rs:746-783`. 묶음은 규칙 묶음뿐: `tree.rs:276-287`(`by_rule`), `selection.rs:872`(`toggle_group`).
+  - 경로 해석: `paths::resolve`, `CanonPath`.
+  - `windows` 크레이트 기능에 `Win32_System_Registry`·`Win32_System_Com`·`Win32_UI_Shell`·`Win32_System_Diagnostics_ToolHelp`가 이미 있다(`Cargo.toml:26`). WinRT 기능은 없다.
+- 검색: 하지 않음(새 라이브러리 없음, Win32 API는 이미 쓰는 것들). [Layer 1]
+- TODOS.md: 없음.
+
+### 발견과 결정
+
+**1. 아키텍처**
+
+- **A1 [P1] (confidence 8/10) 늦은 `AppLinks` 이벤트를 없앤다.** "설치 목록"의 감사 P-6(나)는 walk 끝에서 1초만 기다리고, 늦으면 결과를 먼저 보낸 뒤 주석·차단을 새 이벤트로 보내 선택을 다시 막고 체크를 푼다. 새 이벤트, 선택 갱신, 체크 해제 알림, "확인 중" 화면 상태가 모두 새로 생기고, 그 사이 상위 행이 잠깐 선택 가능한 틈을 막는 장치가 또 필요하다. **결정**: 인벤토리는 스캔 시작과 함께 따로 돌고(상한 5초), walk가 끝나면 **인벤토리의 마감(스캔 시작 + 5초)까지만** 기다린다. walk가 5초보다 오래 걸리면(사용자 폴더 스캔은 보통 그렇다) 기다림이 없고, 짧은 스캔만 최대 5초 늦어진다. 마감을 넘기면 남은 소스는 `Failed(시간 초과)`이고 "설치 흔적 없음"과 "설치 폴더" 차단 없이 결과를 보인다(지금과 같은 상태, 더 위험하지 않음). 감사가 허용한 "기다리는 시간의 상한"을 5초로 정한 것이다. 이벤트·재차단 장치가 사라진다.
+- **A2 [P2] (9/10) 인벤토리는 필요한 스캔에서만 모은다.** 스캔 루트가 기준 폴더(LocalAppData·LocalLow·Roaming) 중 하나를 품거나 그 안일 때만 모은다. `C:\Windows`나 D: 스캔에서는 모으지 않고 `ScanSummary.apps = None`이다.
+- **A3 [P2] (9/10) `Refusal::GroupNotAllowed`는 만들지 않는다.** Rust의 묶음은 규칙 묶음뿐이다(`tree.rs` `by_rule`). 주석 대상은 판정 출처 `none`(규칙 없음)이라 어떤 규칙 묶음에도 들어갈 수 없다. 모음 구역은 행을 모아 보여 주는 화면일 뿐이고 묶음 체크 자체가 없으므로 커맨드로 우회할 길이 없다. 대신 L5 테스트가 "주석이 붙은 행은 `group_id`가 없다"를 확인한다.
+- **A4 [P1] (8/10) 설치 폴더 차단과 전파는 tidy 1단계 직후에 한다.** 설치 폴더 행: 판정의 `action`을 `uninstall_app`으로 바꾸고(칸 (3)), `blocked = Blocked::InstalledApp { name }`. 그 위의 모든 조상 행: 이미 막혀 있지 않으면 `Blocked::ContainsInstalledApp`(칸은 그대로, D13의 `Contains`와 같음). 칸 합계·D24 선택 불가 몫은 그 뒤 5단계에서 계산하므로 따로 고칠 것이 없다. `targets`는 막힌 행을 이미 거부한다(테스트로 확인).
+- **A5 [P2] (8/10) walk가 모을 것**: `TreeNode`·`NodeFacts`에 `app_slot: u8`(0 아님, 기준 폴더 아래 1단계 또는 2단계), `exe_files: u32`, `save_files: u32`, `save_example: Option<String>`(첫 하나, 후보 기준 상대 경로), `direct_dirs: u32`, `keeps_app_node: bool`. 노드 유지: `app_slot > 0 && logical >= min_bytes`이면 남기고, `keeps_app_node`로 기준 폴더까지 위가 남는다(`keeps_rule_node`와 같은 방식). 멈춤 규칙 폴더 아래에서도 수는 센다(크기와 같다). 읽지 못한 하위가 있으면(`skipped_descendants > 0`) "판단 못함: 일부를 읽지 못함".
+- **A6 [P2] (9/10) 기준 폴더**: `KnownFolder::LocalAppDataLow`(`FOLDERID_LocalAppDataLow`)를 더하고, 디버그 가짜 홈에는 `AppData\LocalLow`로 둔다.
+
+**2. 코드 품질**
+
+- **C1 [P2] (8/10) 스토어 앱은 WinRT 대신 레지스트리로 읽는다.** `PackageManager`는 `windows` 크레이트에 WinRT 기능(`Management_Deployment`, `Foundation_Collections`)과 COM 아파트 초기화를 더한다. 보조 소스이고 이름만 쓰므로 `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\<패키지 전체 이름>`의 키 이름(이름 부분)과 `DisplayName`(`@{…}`·`ms-resource:`이면 버림)으로 충분하다. 실패해도 보조라 "설치됨" 근거만 준다.
+- **C2 [P2] (8/10) 바로 가기는 `IShellLinkW::GetPath(SLGP_RAWPATH)`만 쓰고 `Resolve`는 부르지 않는다.** `Resolve`는 대상을 찾으려 네트워크·디스크를 뒤질 수 있다. COM은 인벤토리 스레드에서만 `CoInitializeEx(COINIT_APARTMENTTHREADED)`.
+- **C3 [P2] (9/10) 레지스트리 읽기는 `syncroots.rs`의 방식을 따르되 `AppEnv` 뒤로 숨긴다.** 실제 구현은 `Win32AppEnv` 하나에 모으고, 소스 모듈은 `&dyn AppEnv`만 본다. 테스트는 `FakeAppEnv`만 쓴다(실제 레지스트리·파일 읽기 없음).
+
+**3. 테스트** (아래 그림과 표)
+
+- **T1 [P1] 일부러 끄는 검사(mutation)**: 추가 확인 셋(오래됨·실행 파일·링크/보호)과 "핵심 소스 실패 시 멈춤", 상위 전파, 재검사 거부를 하나씩 끄면 각각 테스트가 실패하는지 확인한다(M4와 같은 방식).
+- **T2 [P1] 파서 패닉 없음**: VDF·Epic JSON에 무작위·잘린·깊은 입력(시드 고정 의사 난수 수천 개)을 넣어 패닉이 없음을 확인한다. 깊이 상한 64, 크기 상한 16 MB.
+
+**4. 성능**
+
+- **P1 [P2] (7/10)** 인벤토리: Uninstall 키 수백 개 열거는 100 ms 안팎, 바로 가기 최대 2,000개·1초, 프로세스 목록 수십 ms [estimated]. walk와 나란히 돌아 대부분 가려진다. L8에서 소유자 PC의 실제 시간을 잰다.
+- **P2 [P3] (8/10)** 노드: 기준 폴더 셋 × 두 단계 × 100 MiB 이상이라 수십 개 늘어난다. `TreeNode`에 필드 6개(약 40바이트)가 늘지만 walk 중 임시 노드라 문제없다. L5에서 노드 수를 잰다.
+
+### 미결 결정 (U-L1~U-L5)
+
+| 미결 | 결정 | 이유 |
+| --- | --- | --- |
+| U-L1 | `idle_days` 90, `min_bytes` 100 MiB. `AppsConfig` 상수로 두고 설정 화면은 M6에서 | 계획의 제안값. 설정 화면은 M6 범위 |
+| U-L2 | Roaming을 처음부터 넣는다 | Electron 앱 데이터는 설치 목록과 잘 맞아 "설치됨"이 대부분이다. 빼면 그 폴더들이 근거 없는 "모름"으로 남는다 |
+| U-L3 | Battle.net·EA·Riot은 감지만 | `product.db`(protobuf) 파서는 새 위험을 더한다. 감지만으로 문구가 "확인 못 한 런처"로 바뀌어 사용자에게 알린다 |
+| U-L4 | BAM은 쓰지 않는다 | `HKLM\SYSTEM\…\bam`은 보통 관리자·SYSTEM만 읽고, 마지막 실행 근거는 "설치됨" 쪽 보조일 뿐이다 |
+| U-L5 | `My Games`·`Saved Games`는 후보가 아니다 | 기준 폴더(AppData) 밖이라 후보 규칙에 이미 들지 않는다. 따로 할 일 없음 |
+
+### 실패 경로 (Failure modes)
+
+| 경로 | 무엇이 잘못되나 | 막는 것 | 테스트 | 사용자에게 보임 |
+| --- | --- | --- | --- | --- |
+| Uninstall 한 뷰만 읽음 | 32비트 게임 데이터가 "설치 흔적 없음" | 두 뷰를 명시해 읽음 | L2 표 | — |
+| Steam 외장 라이브러리 빠짐 | 그 게임 데이터가 "설치 흔적 없음" | Steam `Partial` → 표시 멈춤 | L2 | 요약 줄 |
+| `InstallLocation = C:\` | 모든 행이 "설치 폴더"로 막힘 | R2-15 거르기 | L2 표 | 요약 줄 "버린 경로 N" |
+| 한글 `DisplayName` | 쓰는 앱이 "설치 흔적 없음" | 별칭, 최근 변경, 실행 파일 | L4 | — |
+| 파서 패닉 | 릴리스 앱 종료(`panic = "abort"`) | 상한·무작위 입력 | L2 | — |
+| 인벤토리 지연 | 결과가 늦음 | 5초 마감 → 실패로 둠 | L3·L5 | 요약 줄 "시간 초과" |
+| 스캔 뒤 재설치 | 다시 깐 게임 데이터 격리 | L7 재검사 | L7 | 거부 이유 |
+| 재검사 중 소스 실패 | "설치 흔적 없음"을 믿고 고른 것이 확인 없이 옮겨짐 | 그 항목만 거부 | L7 | 거부 이유 |
+| 회사 폴더 아래 설치 폴더 | 회사 폴더째 격리 | `ContainsInstalledApp` 전파 | L5 `targets` | 선택 불가 이유 |
+| "다시 묻지 않기" | 세이브 안내 없이 체크 | 주석 행은 늘 모달 | L6 Vitest | 모달 |
+
+critical gaps: 0(모든 경로에 막는 것과 테스트가 있다).
+
+### 테스트 그림
+
+```
+inventory::collect(env, deadline)
+ ├─ uninstall: HKLM64 / HKLM32 / HKCU64 / HKCU32 ─ ok · absent · 키 하나 깨짐(Partial) · 열기 실패(Failed)
+ │    └─ 경로: REG_EXPAND_SZ · 따옴표+인자 · msiexec · Installer\{GUID} · 루트 · 기준 폴더 · 공유 회사 폴더 → 버림
+ ├─ programs: 있음 · 없음 · 읽기 실패
+ ├─ steam: 없음(Absent) · vdf 정상 · 라이브러리 하나 없음(Partial) · vdf 깨짐(Partial) · 무작위 입력(패닉 없음)
+ ├─ epic / gog / ubisoft: 없음 · 정상 · 깨진 항목
+ ├─ 보조: store · 바로 가기(상한) · scoop/winget/choco · 프로세스 · 런처 감지
+ └─ 마감 넘김 → 남은 소스 Failed(시간 초과)
+link::annotate(candidate, facts, inventory)
+ ├─ 대상 아님: 출처 rule/safety · 보호 · 동기화 · 리파스 → None
+ ├─ 경로 일치 → InstallDir(+ 조상 ContainsInstalledApp, targets 거부)
+ ├─ 실행 중 exe → Installed(실행 중)
+ ├─ 이름: 같음 · 포함(4자↑) · 단어 겹침 0.5↑ · 별칭 → Installed
+ ├─ 회사만 맞음 → Unknown(같은 회사의 다른 앱)
+ ├─ GUID·3자 미만·generic → Unknown
+ └─ 어느 것도 아님: 핵심 실패 → Unknown · 최근 변경/미래 시각 → Unknown · 실행 파일 → Unknown · 일부 못 읽음 → Unknown · 모두 통과 → NoTrace(+런처 문구, 세이브 수)
+scan (TestZone 픽스처 + FakeAppEnv)
+ ├─ 표시 네 가지, 회사 폴더 요약, 노드 유지(min_bytes), 두 단계 중 단위 고르기
+ ├─ 합계 그대로 · 칸 이동 · 주석 행 group_id 없음 · 기준 폴더 실패 시 표시 없음
+ └─ 스캔 기록에 앱 이름 없음
+quarantine recheck
+ ├─ NoTrace/Unknown → 지금 Installed/InstallDir → 거부
+ ├─ Installed였던 행 → 그대로 허용 · InstallDir이 됨 → 거부
+ └─ 재수집 핵심 실패 → NoTrace였던 것만 거부
+screen (Vitest)
+ └─ 근거 줄 · 모음 구역(묶음 체크 없음) · 주석 행 늘 모달(다시 묻지 않기 없음) · 세이브 강한 경고 · 요약 줄
+```
+
+### 범위 밖 (NOT in scope)
+
+- 기준 폴더 밖의 설치 위치 차단(예: `D:\SteamLibrary\steamapps\common\X`를 고르면 막기): 더 막는 방향이라 유용하지만 이 기능의 범위(AppData 잔여 데이터) 밖이다. 후보만 본다. 나중 후보.
+- Battle.net·EA·Riot 목록 읽기(U-L3), BAM(U-L4), 설정 화면(U-L1, M6), 레지스트리 정리·앱 제거 실행.
+
+### 병렬화
+
+없음. L1→L2→(L3, L4)→L5→L6→L7 순서이고 같은 모듈(`core/apps`, `scan`)을 고쳐 나눌 이득이 적다. 한 세션에서 순서대로 한다.
+
+## GSTACK REVIEW REPORT
+
+| Review | Trigger | Why | Runs | Status | Findings |
+|--------|---------|-----|------|--------|----------|
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | — |
+| Outside Review | codex (not installed) → native fallback | Independent 2nd opinion | 0 | skipped | 사용자가 건너뜀(2026-12-30), 구현 뒤 감사 세션이 독립 검토 |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | ISSUES OPEN | 13 issues, 0 critical gaps (모두 계획에 반영, 위임 진행으로 추천안 채택) |
+| Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
+| DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
+
+- **OUTSIDE COVERAGE:** codex, plan-review, skipped(Codex 설치 안 됨, 사용자가 native fallback을 건너뛰기로 정함), findings 없음.
+- **VERDICT:** 깨끗이 통과한 리뷰 없음. Eng Review는 발견 13건이 모두 계획에 반영되어 열린 결정은 없으나 기록상 issues_open — eng review required 표시는 구현 착수를 막지 않음(사용자 위임 2026-12-30).
+
+NO UNRESOLVED DECISIONS
