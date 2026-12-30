@@ -89,6 +89,11 @@ pub trait AppEnv: Send + Sync {
     fn var(&self, name: &str) -> Option<PathBuf>;
     /// Comparison form of a path read from the machine (8.3 expanded, volume GUID to drive).
     fn resolve(&self, path: &Path) -> Option<CanonPath>;
+    /// Full program paths of the running processes this user can query.
+    fn processes(&self) -> Result<Vec<PathBuf>, String>;
+    /// What a `.lnk` points at, as stored (never `Resolve`d: that may search drives and the
+    /// network). `Ok(None)` for a link with no file path (an advertised installer shortcut).
+    fn shortcut_target(&self, lnk: &Path) -> Result<Option<PathBuf>, String>;
 }
 
 /// `%VAR%\rest` and `REG_EXPAND_SZ` text: every `%NAME%` through `env.var`. `None` when a
@@ -205,6 +210,14 @@ impl AppEnv for Win32AppEnv {
 
     fn resolve(&self, path: &Path) -> Option<CanonPath> {
         CanonPath::new(&paths::resolve(path)?)
+    }
+
+    fn processes(&self) -> Result<Vec<PathBuf>, String> {
+        win::processes()
+    }
+
+    fn shortcut_target(&self, lnk: &Path) -> Result<Option<PathBuf>, String> {
+        win::shortcut_target(lnk)
     }
 }
 
@@ -386,6 +399,119 @@ mod win {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..end])).filter(|s| !s.is_empty())
     }
+
+    /// Program paths of the running processes; one that cannot be opened (another user's, a
+    /// protected one) is skipped.
+    pub fn processes() -> Result<Vec<std::path::PathBuf>, String> {
+        use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES};
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let snap =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| e.message())?;
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut pids = Vec::new();
+        let mut step = unsafe { Process32FirstW(snap, &mut e) };
+        let listed = loop {
+            match step {
+                Ok(()) => pids.push(e.th32ProcessID),
+                Err(err) if err.code() == ERROR_NO_MORE_FILES.to_hresult() => break Ok(()),
+                Err(err) => break Err(err.message()),
+            }
+            step = unsafe { Process32NextW(snap, &mut e) };
+        };
+        unsafe {
+            let _ = CloseHandle(snap);
+        }
+        listed?;
+        let mut out = Vec::new();
+        for pid in pids.into_iter().filter(|p| *p > 4) {
+            let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+            else {
+                continue;
+            };
+            let mut buf = vec![0u16; 32768];
+            let mut len = buf.len() as u32;
+            let ok = unsafe {
+                QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            };
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            if ok.is_ok() {
+                out.push(std::path::PathBuf::from(String::from_utf16_lossy(
+                    &buf[..len as usize],
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    /// COM and one shell link object for the calling thread, made once (a new object per link
+    /// costs milliseconds) and released when the thread ends, the object before COM.
+    struct Shell {
+        com: bool,
+        link: Option<(
+            windows::Win32::UI::Shell::IShellLinkW,
+            windows::Win32::System::Com::IPersistFile,
+        )>,
+    }
+    impl Drop for Shell {
+        fn drop(&mut self) {
+            self.link = None;
+            if self.com {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    thread_local! {
+        static SHELL: std::cell::RefCell<Shell> = std::cell::RefCell::new(Shell {
+            com: unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            }
+            .is_ok(),
+            link: None,
+        });
+    }
+
+    pub fn shortcut_target(lnk: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ};
+        use windows::Win32::UI::Shell::{ShellLink, SLGP_RAWPATH};
+        let read = || -> windows::core::Result<String> {
+            SHELL.with(|cell| {
+                let mut shell = cell.borrow_mut();
+                if shell.link.is_none() {
+                    let link: windows::Win32::UI::Shell::IShellLinkW =
+                        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
+                    let file = link.cast()?;
+                    shell.link = Some((link, file));
+                }
+                let (link, file) = shell.link.as_ref().expect("made above");
+                unsafe { file.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ)? };
+                let mut buf = vec![0u16; 2048];
+                unsafe { link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)? };
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                Ok(String::from_utf16_lossy(&buf[..end]))
+            })
+        };
+        match read() {
+            Ok(s) if s.trim().is_empty() => Ok(None),
+            Ok(s) => Ok(Some(std::path::PathBuf::from(s))),
+            Err(e) => Err(format!("{}: {}", lnk.display(), e.message())),
+        }
+    }
 }
 
 /// An in-memory machine for tests: registry keys, files and folders, each of which can be made
@@ -412,6 +538,9 @@ pub mod fake {
         mui: HashMap<String, String>,
         pub folders: HashMap<AppFolder, PathBuf>,
         pub vars: HashMap<String, PathBuf>,
+        pub processes: Vec<PathBuf>,
+        pub processes_error: Option<String>,
+        shortcuts: HashMap<String, Result<Option<PathBuf>, String>>,
     }
 
     fn reg_id(hive: Hive, view: RegView, path: &str) -> String {
@@ -503,6 +632,15 @@ pub mod fake {
             self.dir_errors
                 .insert(path_id(path.as_ref()), why.to_string());
         }
+
+        /// A `.lnk` file, listed in its folder, pointing at `target`.
+        pub fn shortcut(&mut self, lnk: impl AsRef<Path>, target: Result<Option<&str>, &str>) {
+            self.file(lnk.as_ref(), Vec::new());
+            self.shortcuts.insert(
+                path_id(lnk.as_ref()),
+                target.map(|t| t.map(PathBuf::from)).map_err(str::to_string),
+            );
+        }
     }
 
     impl AppEnv for FakeAppEnv {
@@ -574,6 +712,20 @@ pub mod fake {
 
         fn resolve(&self, path: &Path) -> Option<CanonPath> {
             CanonPath::new(path)
+        }
+
+        fn processes(&self) -> Result<Vec<PathBuf>, String> {
+            match &self.processes_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(self.processes.clone()),
+            }
+        }
+
+        fn shortcut_target(&self, lnk: &Path) -> Result<Option<PathBuf>, String> {
+            self.shortcuts
+                .get(&path_id(lnk))
+                .cloned()
+                .unwrap_or(Err("바로 가기가 아님".into()))
         }
     }
 

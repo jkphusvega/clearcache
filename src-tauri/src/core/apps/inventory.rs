@@ -66,13 +66,21 @@ pub const CORE: [(AppSource, Source); 6] = [
     (AppSource::Ubisoft, sources::games::ubisoft),
 ];
 
+/// Evidence for "설치됨" only: their failure is shown and stops nothing.
+pub const AUXILIARY: [(AppSource, Source); 4] = [
+    (AppSource::Store, sources::extra::store),
+    (AppSource::Shortcuts, sources::shortcuts::collect),
+    (AppSource::PackageManagers, sources::extra::package_managers),
+    (AppSource::Processes, sources::extra::processes),
+];
+
 /// Runs every source until `deadline`; a source not started by then is `Failed(시간 초과)`.
 /// A source that started keeps running to its end (registry and file reads cannot be
 /// interrupted); the caller stops waiting at the deadline instead (eng review A1).
-pub fn collect(env: &dyn AppEnv, _data: &AppsData, deadline: Instant) -> AppInventory {
+pub fn collect(env: &dyn AppEnv, data: &AppsData, deadline: Instant) -> AppInventory {
     let mut raw: Vec<RawEntry> = Vec::new();
     let mut inv = AppInventory::default();
-    for (source, run) in CORE {
+    for (source, run) in CORE.into_iter().chain(AUXILIARY) {
         let out = if Instant::now() >= deadline {
             SourceOut::failed(TIMED_OUT)
         } else {
@@ -85,6 +93,9 @@ pub fn collect(env: &dyn AppEnv, _data: &AppsData, deadline: Instant) -> AppInve
         });
         inv.dropped_paths += out.dropped;
         raw.extend(out.entries);
+    }
+    if Instant::now() < deadline {
+        inv.unsupported_launchers = sources::extra::unsupported_launchers(env, data);
     }
     resolve_all(env, raw, &mut inv);
     inv
@@ -111,7 +122,10 @@ fn resolve_all(env: &dyn AppEnv, raw: Vec<RawEntry>, inv: &mut AppInventory) {
                             dirs.push(c);
                         }
                     }
-                    _ => inv.dropped_paths += 1,
+                    // Only the core sources' bad values are worth showing: a running
+                    // program in `C:\Windows` or a shortcut to one is not a bad value.
+                    _ if r.source.is_core() => inv.dropped_paths += 1,
+                    _ => {}
                 }
             }
             AppEntry {
@@ -142,7 +156,9 @@ fn resolve_all(env: &dyn AppEnv, raw: Vec<RawEntry>, inv: &mut AppInventory) {
             owners.dedup();
             owners.len() < 2
         });
-        inv.dropped_paths += (before - e.install_dirs.len()) as u32;
+        if e.source.is_core() {
+            inv.dropped_paths += (before - e.install_dirs.len()) as u32;
+        }
     }
     inv.entries = entries;
 }
@@ -269,7 +285,7 @@ mod tests {
         let env = machine();
         let d = data::builtin().data.unwrap();
         let inv = collect(&env, &d, Instant::now());
-        assert_eq!(inv.sources.len(), CORE.len());
+        assert_eq!(inv.sources.len(), CORE.len() + AUXILIARY.len());
         for s in &inv.sources {
             assert_eq!(s.state, SourceState::Failed(TIMED_OUT.into()));
         }
@@ -291,7 +307,11 @@ mod tests {
             &d,
             start + Duration::from_secs(5),
         );
-        println!("took {:?}", start.elapsed());
+        println!(
+            "took {:?}, unsupported launchers {}",
+            start.elapsed(),
+            inv.unsupported_launchers.len()
+        );
         for s in &inv.sources {
             println!("{:?}: {:?} ({} entries)", s.source, s.state, s.entries);
         }

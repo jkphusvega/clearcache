@@ -3,8 +3,10 @@
 //! whole inventory). Install locations come back as raw text: `inventory` resolves and filters
 //! them in one place (R2-15).
 
+pub mod extra;
 pub mod games;
 pub mod programs;
+pub mod shortcuts;
 pub mod steam;
 pub mod uninstall;
 
