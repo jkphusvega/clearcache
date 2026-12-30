@@ -6,6 +6,18 @@ use crate::core::apps::{names, AppSource, SourceState};
 
 pub const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
+/// A key a launcher names after itself and the game's id (`Steam App 1085660`,
+/// `Uplay Install 635`): the name says "steam", not which game, so it is not one of its names
+/// (L8: the Steam folder read as Destiny 2's).
+fn launcher_key(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["steam app ", "uplay install "].iter().any(|p| {
+        lower
+            .strip_prefix(p)
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 pub fn collect(env: &dyn AppEnv) -> SourceOut {
     let mut entries = Vec::new();
     let mut misses = Misses::default();
@@ -71,7 +83,9 @@ pub fn collect(env: &dyn AppEnv) -> SourceOut {
                     display.clone().unwrap_or_else(|| name.clone()),
                 );
                 e.publisher = text("Publisher");
-                e.tokens.push(name.clone());
+                if !launcher_key(&name) {
+                    e.tokens.push(name.clone());
+                }
                 // A path value that does not expand is dropped, never guessed.
                 for (field, is_command) in [
                     ("InstallLocation", false),
@@ -256,13 +270,40 @@ mod tests {
             "UninstallString",
             sz(r#""D:\Steam\steam.exe" steam://uninstall/1085660"#),
         );
-        env.value(lm, v, &game, "DisplayIcon", sz(r"D:\Steam\steam.exe"));
+        env.value(
+            lm,
+            v,
+            &game,
+            "DisplayIcon",
+            sz(r"D:\Steam\steam\games\9f2d.ico"),
+        );
         let steam = format!(r"{KEY}\Steam");
         env.value(lm, v, &steam, "DisplayName", sz("Steam"));
         env.value(lm, v, &steam, "DisplayIcon", sz(r"D:\Steam\steam.exe"));
         let out = collect(&env);
         let d = out.entries.iter().find(|e| e.name == "Destiny 2").unwrap();
         assert!(d.exe_names.is_empty(), "{:?}", d.exe_names);
+        assert!(
+            d.tokens.is_empty(),
+            "the key name is Steam's: {:?}",
+            d.tokens
+        );
+        assert!(!names::same_app("Steam", &d.name));
+        let up = format!(r"{KEY}\Uplay Install 635");
+        env.value(lm, v, &up, "DisplayName", sz("Some Game"));
+        let other = format!(r"{KEY}\Steam App Helper");
+        env.value(lm, v, &other, "DisplayName", sz("Helper"));
+        let out2 = collect(&env);
+        let tokens = |n: &str| {
+            out2.entries
+                .iter()
+                .find(|e| e.name == n)
+                .unwrap()
+                .tokens
+                .clone()
+        };
+        assert!(tokens("Some Game").is_empty());
+        assert_eq!(tokens("Helper"), ["Steam App Helper"], "not a launcher id");
         assert_eq!(d.dirs, [r"D:\Steam\steamapps\common\Destiny 2"]);
         let s = out.entries.iter().find(|e| e.name == "Steam").unwrap();
         assert_eq!(s.exe_names, ["steam"]);

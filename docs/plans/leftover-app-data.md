@@ -354,7 +354,7 @@ screen (Vitest)
 ## L8 중간 반영 (2026-12-31, 소유자 PC)
 
 - 소유자 PC: 핵심 목록 모두 ✓, "설치 흔적 없음" 0건(합격 기준 충족). 노트북 확인이 남음.
-- **`Steam App <id>` 키:** 제거 명령과 아이콘이 `steam.exe`를 가리켜, 게임 항목(Destiny 2)이 `steam`이라는 exe 이름과 Steam 폴더를 가져갔다. 그래서 `AppData\Local\Steam`이 "설치됨: 데스티니 가디언즈"로 나왔다. 이제 명령의 프로그램이 런처(`sources::is_launcher`: Steam, Ubisoft, EA, Origin, Epic, Battle.net, GOG Galaxy)이고 항목 자신이 그 런처가 아니면, 그 이름과 폴더를 버린다. `InstallLocation`은 그대로 쓴다. 테스트 `apps_uninstall_launcher_commands_stay_with_the_launcher`.
+- **`Steam App <id>` 키:** `AppData\Local\Steam`이 "설치됨: 데스티니 가디언즈"로 나왔다. 키(`Steam App 1085660`)가 주는 것: `DisplayName`, `Publisher`, 빈 `InstallLocation`, `E:\Steam\steam\games\<해시>.ico` 아이콘, `"E:\Steam\steam.exe" steam://uninstall/<id>` 제거 명령. 원인은 키 이름이 앱의 다른 이름(`tokens`)으로 들어가 `steam`이 `steamapp` 안에 들어 있다고 맞춘 것이다. 두 가지를 고쳤다. (1) `Steam App <숫자>`·`Uplay Install <숫자>` 키 이름은 이름으로 쓰지 않는다(`launcher_key`). (2) 제거 명령의 프로그램이 런처(`sources::is_launcher`: Steam, Ubisoft, EA, Origin, Epic, Battle.net, GOG Galaxy)이고 항목 자신이 그 런처가 아니면 그 exe 이름과 폴더를 버린다. 게임 자체는 Steam 소스(`appmanifest`)가 따로 찾는다. 테스트 `apps_uninstall_launcher_commands_stay_with_the_launcher`(첫 수정이 (2)만 해서 화면에서 그대로였고, 테스트가 키 이름을 안 봤다).
 - **Unreal 게임:** `TslGame`이 "설치됨: PUBG: BATTLEGROUNDS(Steam)"로 나옴(P-3이 동작함).
 - **화면:** 후보가 0개일 때 설치 목록 줄에 "설치 흔적 없는 앱 데이터 없음"을 쓴다(핵심 목록을 다 읽었을 때만). "판단 못함"·"설치 흔적 없음" 행에 [구글에서 검색 ↗](위 16번의 예외).
 
