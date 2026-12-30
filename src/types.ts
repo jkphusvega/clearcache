@@ -384,6 +384,8 @@ export type Skip =
   | { kind: "other_volume" }
   | { kind: "app_running"; app: string }
   | { kind: "apps_unknown"; why: string }
+  /** Leftover app data installed since the scan, or its lists not read again (M4b L7). */
+  | { kind: "app_check"; why: string }
   | { kind: "recent" }
   | { kind: "in_use"; code: string }
   | { kind: "failed"; error: string }

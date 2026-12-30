@@ -1019,4 +1019,4 @@ pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
-mod tests_apps;
+pub(crate) mod tests_apps;

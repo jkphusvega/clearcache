@@ -91,6 +91,8 @@ export function skipText(s: Skip): string {
       return `${s.app}을(를) 먼저 종료하세요`;
     case "apps_unknown":
       return `실행 중인 프로그램을 확인하지 못했습니다 (${s.why})`;
+    case "app_check":
+      return `설치된 앱을 다시 확인해 옮기지 않았습니다: ${s.why}`;
     case "recent":
       return "그사이 만들거나 고친 임시 파일입니다";
     case "in_use":

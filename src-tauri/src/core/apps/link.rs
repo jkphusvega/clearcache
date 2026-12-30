@@ -107,12 +107,10 @@ fn matches_any(names: &[&str], e: &AppEntry) -> bool {
         .any(|n| theirs.iter().any(|t| names::same_app(n, t)))
 }
 
-pub fn annotate(c: &Candidate, inv: &AppInventory, rules: &Rules) -> Option<AppLink> {
-    if c.excluded {
-        return None;
-    }
-    // 1. Path: an install location here, inside or around (조심할 점 3).
-    let installed_here = |e: &&AppEntry| e.install_dirs.iter().any(|d| related(d, c.path));
+/// Step 1: an install location here, inside or around (조심할 점 3), or a program running from
+/// one of those.
+fn path_link(path: &CanonPath, inv: &AppInventory) -> Option<AppLink> {
+    let installed_here = |e: &&AppEntry| e.install_dirs.iter().any(|d| related(d, path));
     if let Some(e) = inv
         .entries
         .iter()
@@ -136,18 +134,53 @@ pub fn annotate(c: &Candidate, inv: &AppInventory, rules: &Rules) -> Option<AppL
             running: true,
         });
     }
+    None
+}
+
+/// Step 3: an installed app by this name or an alias of it, leaning to "설치됨" (조심할 점 7).
+fn name_link(name: &str, inv: &AppInventory, data: &AppsData) -> Option<AppLink> {
+    let own = names::with_aliases(name, data);
+    inv.entries
+        .iter()
+        .find(|e| matches_any(&own, e))
+        .map(|e| AppLink::Installed {
+            name: e.name.clone(),
+            via: e.source,
+            running: false,
+        })
+}
+
+/// Whether an app is installed at or by this folder now, for the check right before
+/// quarantine (L7): the path and name steps of `annotate` alone.
+pub fn installed_now(
+    path: &CanonPath,
+    name: &str,
+    inv: &AppInventory,
+    data: &AppsData,
+) -> Option<AppLink> {
+    path_link(path, inv).or_else(|| {
+        names::unusable(name, data)
+            .is_none()
+            .then(|| name_link(name, inv, data))
+            .flatten()
+    })
+}
+
+pub fn annotate(c: &Candidate, inv: &AppInventory, rules: &Rules) -> Option<AppLink> {
+    if c.excluded {
+        return None;
+    }
+    // 1. Path.
+    if let Some(l) = path_link(c.path, inv) {
+        return Some(l);
+    }
     // 2. A name that says nothing.
     if let Some(why) = names::unusable(c.name, rules.data) {
         return Some(AppLink::Unknown { why: why.into() });
     }
-    // 3. Names, leaning to "설치됨" (조심할 점 7).
-    let own = names::with_aliases(c.name, rules.data);
-    if let Some(e) = inv.entries.iter().find(|e| matches_any(&own, e)) {
-        return Some(AppLink::Installed {
-            name: e.name.clone(),
-            via: e.source,
-            running: false,
-        });
+    // 3. Names.
+    if let Some(l) = name_link(c.name, inv, rules.data) {
+        return Some(l);
     }
     if let Some(vendor) = c.vendor {
         let theirs = names::with_aliases(vendor, rules.data);

@@ -101,3 +101,12 @@ describe("app data notes (M4b L6)", () => {
     expect(blockedText({ kind: "contains_installed_app" })).toBe("안에 설치된 앱의 설치 폴더가 있습니다");
   });
 });
+
+describe("quarantine refusals for app data (M4b L7)", () => {
+  it("says the app list was read again", async () => {
+    const { skipText } = await import("./quarantine");
+    expect(skipText({ kind: "app_check", why: "스캔 뒤 설치됨: OldGame" })).toBe(
+      "설치된 앱을 다시 확인해 옮기지 않았습니다: 스캔 뒤 설치됨: OldGame",
+    );
+  });
+});

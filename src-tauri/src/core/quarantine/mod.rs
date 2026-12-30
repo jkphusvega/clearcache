@@ -18,7 +18,8 @@
 //! item:  plain name ─ TestZone ─ hold the parent chain, open the item (no link, same kind,
 //!        same file ID) ─ rules above read again ─ check_item (subtree) ─ verdict again
 //!        ─ no new .git (Q3) ─ same volume (S10) ─ its apps not running (S6)
-//!        ─ Temp member still old (D10) ─ record: moving, item folder, manifest
+//!        ─ Temp member still old (D10) ─ leftover app data still not installed (M4b L7)
+//!        ─ record: moving, item folder, manifest
 //!        ─ rename by handle ─ arrived with the same file ID ─ held, logged
 //! ```
 //!
@@ -40,6 +41,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::core::apps::data::AppsData;
+use crate::core::apps::env::Win32AppEnv;
+use crate::core::apps::link::{self, AppLink};
+use crate::core::apps::{inventory, AppInventory};
 use crate::core::paths;
 use crate::core::protect::{
     self, CanonPath, NoStopFolders, ProtectContext, Protection, Reason, StopFolders, SubtreeFacts,
@@ -100,7 +105,25 @@ pub struct Env {
     pub processes: Box<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
     /// Whether two volume serial numbers are the same volume (S10).
     pub same_volume: fn(u64, u64) -> bool,
+    /// The installed apps read again (M4b L7). `None`: the app data could not be loaded.
+    pub apps: Box<dyn Fn() -> Option<AppsNow> + Send + Sync>,
     pub hook: Option<Hook>,
+}
+
+/// The installed apps as they are now, with the data the notes were made with.
+pub struct AppsNow {
+    pub inventory: AppInventory,
+    pub data: Arc<AppsData>,
+}
+
+/// The real inventory, read until `scan::APP_WAIT` from now.
+fn apps_now() -> Option<AppsNow> {
+    let data = scan::builtin_apps()?;
+    let deadline = std::time::Instant::now() + scan::APP_WAIT;
+    Some(AppsNow {
+        inventory: inventory::collect(&Win32AppEnv, &data, deadline),
+        data,
+    })
 }
 
 impl Env {
@@ -116,6 +139,7 @@ impl Env {
             protect: Box::new(|| ProtectContext::from_system(&syncroots::detect_system())),
             processes: Box::new(running_programs),
             same_volume: |a, b| a == b,
+            apps: Box::new(apps_now),
             hook: None,
         })
     }
@@ -183,6 +207,11 @@ pub enum Skip {
     AppsUnknown {
         why: String,
     },
+    /// Leftover app data whose app was installed since the scan, or whose "설치 흔적 없음"
+    /// could not be read again (M4b L7).
+    AppCheck {
+        why: String,
+    },
     /// A Temp member written or created within the rule's days, seen now (D10).
     Recent,
     /// "사용 중": a sharing violation, access denied or lock (S6, eng review C2).
@@ -212,6 +241,7 @@ impl std::fmt::Display for Skip {
             Skip::OtherVolume => f.write_str("격리함과 다른 드라이브"),
             Skip::AppRunning { app } => write!(f, "{app}을 먼저 종료하세요"),
             Skip::AppsUnknown { why } => write!(f, "앱 실행 여부를 확인하지 못함 ({why})"),
+            Skip::AppCheck { why } => write!(f, "앱 확인: {why}"),
             Skip::Recent => f.write_str("최근에 바뀜"),
             Skip::InUse { code } => write!(f, "사용 중 ({code})"),
             Skip::Failed { error } => write!(f, "옮기지 못함: {error}"),
@@ -335,9 +365,17 @@ pub fn quarantine(
     })?;
     // 5. Sync roots detected again, every protected place resolved again (S7).
     let ctx = (env.protect)();
-    let plans = session
+    let mut plans = session
         .with_result(req.generation, |r| plans(r, &claimed))
         .ok_or(Refused::Selection(ClaimError::StaleGeneration))?;
+    // 6. Leftover app data (M4b L7): the installed apps read again, once per request, and only
+    //    when a row has a note or holds rows that do.
+    if plans.iter().any(|p| !p.apps.is_empty()) {
+        let now = (env.apps)();
+        for p in &mut plans {
+            p.app_refusal = app_refusal(&p.apps, now.as_ref());
+        }
+    }
 
     let mut job = Job {
         env,
@@ -415,6 +453,66 @@ struct RowPlan {
     repo_inside: bool,
     exclusive: Option<u64>,
     scan_root: PathBuf,
+    /// The app data notes on this row and on rows inside it (M4b).
+    apps: Vec<AppNote>,
+    /// Why the row is refused after the installed apps were read again.
+    app_refusal: Option<String>,
+}
+
+/// A row's app data note as the user saw it.
+struct AppNote {
+    path: PathBuf,
+    name: String,
+    picked: AppLink,
+    /// A row inside the selected one, not the row itself.
+    inside: bool,
+}
+
+/// The notes on row `n` and on the folder rows inside it.
+fn app_notes(r: &ScanResult, n: &scan::FlatNode) -> Vec<AppNote> {
+    if n.kind != NodeKind::Folder || n.path.is_empty() {
+        return Vec::new();
+    }
+    let here = Path::new(&n.path);
+    r.nodes
+        .iter()
+        .filter(|m| m.app_link.is_some() && m.kind == NodeKind::Folder)
+        .filter(|m| paths::is_within(Path::new(&m.path), here))
+        .filter_map(|m| {
+            let picked = m.app_link.clone()?;
+            let path = PathBuf::from(&m.path);
+            Some(AppNote {
+                name: path
+                    .file_name()
+                    .map_or_else(|| m.name.clone(), |f| f.to_string_lossy().into_owned()),
+                path,
+                picked,
+                inside: m.id != n.id,
+            })
+        })
+        .collect()
+}
+
+/// `link::recheck` for every note of a row, against the apps read now (`None`: not read).
+fn app_refusal(notes: &[AppNote], now: Option<&AppsNow>) -> Option<String> {
+    let gap = now.is_none_or(|a| a.inventory.core_gap().is_some());
+    notes.iter().find_map(|note| {
+        let why = match (now, CanonPath::new(&note.path)) {
+            (Some(_), None) => Err("경로를 확인하지 못함".to_string()),
+            (now, canon) => {
+                let fresh = now
+                    .zip(canon)
+                    .and_then(|(a, c)| link::installed_now(&c, &note.name, &a.inventory, &a.data));
+                link::recheck(&note.picked, fresh.as_ref(), gap)
+            }
+        }
+        .err()?;
+        Some(if note.inside {
+            format!("안의 {}: {why}", note.name)
+        } else {
+            why
+        })
+    })
 }
 
 fn plans(r: &ScanResult, rows: &[(u32, Option<u64>)]) -> Vec<RowPlan> {
@@ -438,6 +536,8 @@ fn plans(r: &ScanResult, rows: &[(u32, Option<u64>)]) -> Vec<RowPlan> {
                 repo_inside: n.repo_inside.is_some(),
                 exclusive: *exclusive,
                 scan_root: scan_root.clone(),
+                apps: app_notes(r, n),
+                app_refusal: None,
             })
         })
         .collect()
@@ -503,6 +603,13 @@ impl Job<'_> {
                 return Ok(());
             }
         };
+        if let Some(why) = &plan.app_refusal {
+            for t in &targets {
+                let out = Err(Skip::AppCheck { why: why.clone() });
+                self.finish(plan.id, t.path.clone(), t.scan_bytes, out, on_item);
+            }
+            return Ok(());
+        }
         let temp = match plan.kind {
             NodeKind::Virtual => match self.temp_rule(plan) {
                 Ok(t) => Some(t),

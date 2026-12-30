@@ -69,7 +69,7 @@ fn uninstall(env: &mut FakeAppEnv, id: &str, name: &str, publisher: &str, locati
 }
 
 /// The base folders inside `home`, as the shell would give them.
-fn env_in(home: &Path) -> FakeAppEnv {
+pub(crate) fn env_in(home: &Path) -> FakeAppEnv {
     let mut env = FakeAppEnv::new();
     let appdata = home.join("AppData");
     env.folders

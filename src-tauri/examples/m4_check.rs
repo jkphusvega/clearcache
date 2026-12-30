@@ -205,6 +205,7 @@ fn bench(count: usize, files: usize, ext: &str) -> ExitCode {
         rules: cfg.rules.clone(),
         protect: Box::new(move || ProtectContext::from_system(&sync_now)),
         processes: Box::new(quarantine::running_programs),
+        apps: Box::new(|| None),
         same_volume: |a, b| a == b,
         hook: None,
     };

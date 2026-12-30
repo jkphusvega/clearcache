@@ -102,6 +102,7 @@ pub(super) fn test_env(
         }),
         processes: Box::new(|| Ok(Vec::new())),
         same_volume: |a, b| a == b,
+        apps: Box::new(|| None),
         hook: None,
     }
 }
@@ -1177,5 +1178,200 @@ mod m4_audit {
         );
         let receipt = rep.receipt.expect("one entry started");
         assert_eq!((receipt.entry_ids, receipt.failed_items), (vec![a.id], 1));
+    }
+}
+
+/// M4b L7: leftover app data is checked against the installed apps read again right before
+/// the job, once per request.
+mod m4b_l7 {
+    use super::*;
+    use crate::core::apps::env::fake::FakeAppEnv;
+    use crate::core::apps::env::{Hive, RegValue, RegView};
+    use crate::core::apps::inventory;
+    use crate::core::scan::tests_apps::env_in;
+    use crate::core::scan::{builtin_apps, AppsConfig};
+    use std::sync::atomic::AtomicUsize;
+
+    const OLD_GAME: &str = r"AppData\Local\OldGame";
+    const TOOL: &str = r"AppData\Local\ToolWithExe";
+    const STUDIO: &str = r"AppData\LocalLow\Studio";
+    const GAME_A: &str = r"AppData\LocalLow\Studio\GameA";
+
+    /// The user folder with three candidates, scanned with an empty inventory: OldGame and
+    /// GameA get "설치 흔적 없음", ToolWithExe "판단 못함" (a program inside).
+    fn scan_apps() -> Fx {
+        let dir = fixture();
+        let home = dir.path().join("home");
+        write_file(&home.join(OLD_GAME).join("save.dat"), 100);
+        write_file(&home.join(TOOL).join("tool.exe"), 100);
+        write_file(&home.join(GAME_A).join("data.bin"), 100);
+        write_file(&home.join(STUDIO).join("GameB").join("data.bin"), 100);
+        write_file(&home.join(NPM).join("a.bin"), 100);
+        let mut c = crate::core::scan::tests::t5::rules_cfg(&home, &home, 1);
+        let mut apps = AppsConfig::new(&home, builtin_apps().unwrap(), Arc::new(env_in(&home)))
+            .expect("the scan holds the base folders");
+        // Every folder a candidate, nothing too recent: the fixture is new and small.
+        apps.min_bytes = 1;
+        apps.idle_days = 0;
+        c.apps = Some(apps);
+        let sync = SyncRootDetection::with_roots(Vec::new());
+        let session = Arc::new(ScanSession::default());
+        let guard = session.try_begin(None).unwrap();
+        let gen = guard.generation;
+        let (r, _) = walk_phase(&c, &sync, &Progress::default()).unwrap();
+        assert!(session.set_result(gen, r.clone()));
+        drop(guard);
+        selection::start(
+            &session,
+            gen,
+            StartOptions {
+                opener: Arc::new(Win32Opener),
+                sync,
+                max_depth: 512,
+                auto_check: false,
+                paused: false,
+            },
+        );
+        let env = test_env(dir.path(), &home, c.rules.clone(), Vec::new());
+        let fx = Fx {
+            session,
+            gen,
+            result: r,
+            home,
+            env,
+            dir,
+        };
+        let note = |rel: &str| fx.result.nodes[fx.id(rel) as usize].app_link.clone();
+        assert!(matches!(note(OLD_GAME), Some(AppLink::NoTrace { .. })));
+        assert!(matches!(note(GAME_A), Some(AppLink::NoTrace { .. })));
+        assert!(matches!(note(TOOL), Some(AppLink::Unknown { .. })));
+        assert_eq!(note(STUDIO), None);
+        fx
+    }
+
+    /// The inventory read again: \`env\` as it is now, every source as the fake gives it.
+    fn now_from(env: FakeAppEnv) -> Box<dyn Fn() -> Option<AppsNow> + Send + Sync> {
+        Box::new(move || {
+            let data = builtin_apps()?;
+            let far = std::time::Instant::now() + Duration::from_secs(60);
+            Some(AppsNow {
+                inventory: inventory::collect(&env, &data, far),
+                data,
+            })
+        })
+    }
+
+    fn installed(env: &mut FakeAppEnv, name: &str, location: &str) {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}");
+        let lm = Hive::LocalMachine;
+        env.value(
+            lm,
+            RegView::Bits64,
+            &key,
+            "DisplayName",
+            RegValue::Sz(name.into()),
+        );
+        if !location.is_empty() {
+            let loc = RegValue::Sz(location.into());
+            env.value(lm, RegView::Bits64, &key, "InstallLocation", loc);
+        }
+    }
+
+    fn app_check(r: &Report) -> String {
+        match only_skip(r) {
+            Skip::AppCheck { why } => why,
+            other => panic!("expected an app check refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn l7_installed_since_the_scan_is_refused_and_logged() {
+        let mut fx = scan_apps();
+        let mut now = env_in(&fx.home);
+        installed(&mut now, "OldGame", r"D:\Games\OldGame");
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[OLD_GAME]);
+        assert_eq!(app_check(&r), "스캔 뒤 설치됨: OldGame");
+        assert!(fx.path(OLD_GAME).join("save.dat").exists());
+        assert!(fx.logs().iter().any(|l| l.result == "refused"
+            && l.error.as_deref() == Some("앱 확인: 스캔 뒤 설치됨: OldGame")));
+    }
+
+    #[test]
+    fn l7_an_install_folder_since_the_scan_is_refused() {
+        let mut fx = scan_apps();
+        let mut now = env_in(&fx.home);
+        let here = fx.path(OLD_GAME);
+        installed(&mut now, "Something Else", here.to_str().unwrap());
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[OLD_GAME]);
+        assert!(app_check(&r).starts_with("스캔 뒤 설치된 앱의 설치 폴더로 확인됨"));
+        assert!(here.exists());
+    }
+
+    /// The lists not read again: only what was "설치 흔적 없음" is refused.
+    #[test]
+    fn l7_lists_not_read_again_refuse_only_no_trace() {
+        let mut fx = scan_apps();
+        let mut now = env_in(&fx.home);
+        now.fail_key(
+            Hive::LocalMachine,
+            RegView::Bits64,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            "접근 거부",
+        );
+        now.fail_key(
+            Hive::LocalMachine,
+            RegView::Bits32,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            "접근 거부",
+        );
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[OLD_GAME, TOOL]);
+        let skips = r.skipped();
+        assert_eq!(skips.len(), 1, "{:?}", r.items);
+        assert_eq!(skips[0].0, fx.path(OLD_GAME));
+        assert!(
+            matches!(skips[0].1, Skip::AppCheck { why } if why == "설치 목록을 다시 확인하지 못함")
+        );
+        assert_eq!(r.moved(), 1);
+        assert!(!fx.path(TOOL).exists());
+
+        // The app data could not be loaded at all: the same.
+        let mut fx = scan_apps();
+        fx.env.apps = Box::new(|| None);
+        let r = fx.quarantine(&[OLD_GAME]);
+        assert_eq!(app_check(&r), "설치 목록을 다시 확인하지 못함");
+    }
+
+    /// A row holding noted rows (a vendor folder) is checked for each of them.
+    #[test]
+    fn l7_a_folder_holding_noted_rows_is_checked_for_them() {
+        let mut fx = scan_apps();
+        let mut now = env_in(&fx.home);
+        installed(&mut now, "GameA", r"D:\Games\GameA");
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[STUDIO]);
+        assert_eq!(app_check(&r), "안의 GameA: 스캔 뒤 설치됨: GameA");
+        assert!(fx.path(GAME_A).exists());
+    }
+
+    /// Nothing installed since: the row moves. Rows without notes never read the apps again.
+    #[test]
+    fn l7_nothing_installed_moves_and_plain_rows_read_nothing() {
+        let mut fx = scan_apps();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let inner = now_from(env_in(&fx.home));
+        let counted = calls.clone();
+        fx.env.apps = Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            inner()
+        });
+        let r = fx.quarantine(&[NPM]);
+        assert_eq!(r.moved(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let r = fx.quarantine(&[OLD_GAME, GAME_A]);
+        assert_eq!(r.moved(), 2, "{:?}", r.items);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "once per request");
     }
 }
