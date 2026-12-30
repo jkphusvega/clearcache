@@ -83,7 +83,11 @@ export type Blocked =
   /** Could not be opened right after the scan to record which object it is (M4 D5). */
   | { kind: "unidentified" }
   /** Moved to quarantine in this scan. */
-  | { kind: "quarantined" };
+  | { kind: "quarantined" }
+  /** An installed app's install folder (M4b): removed with the app. */
+  | { kind: "installed_app"; name: string }
+  /** An installed app's install folder lies below (M4b). */
+  | { kind: "contains_installed_app" };
 
 export type BlockedGroup = "protected" | "sync_detection_failed" | "read_only" | "other";
 
@@ -153,6 +157,68 @@ export interface FlatNode {
   /** A `.git` below this folder that the verdict did not see (Q3): where, relative to the row.
    * Never auto-checked or group-pressed; a press of its own goes through the strong warning. */
   repo_inside: string | null;
+  /** An app data candidate's note (M4b). Absent on every other row. */
+  app_link?: AppLink;
+  /** A vendor folder's count of its products' notes (M4b). */
+  app_vendor?: VendorSummary;
+}
+
+// ----- M4b: leftover app data (Rust `core/apps`) -----
+
+export type AppSource =
+  | "uninstall"
+  | "programs"
+  | "steam"
+  | "epic"
+  | "gog"
+  | "ubisoft"
+  | "store"
+  | "shortcuts"
+  | "package_managers"
+  | "processes";
+
+/** How reading one source went (tag = "kind", content = "why"). */
+export type SourceState =
+  | { kind: "ok" }
+  | { kind: "absent" }
+  | { kind: "failed"; why: string }
+  | { kind: "partial"; why: string };
+
+export interface SourceStatus {
+  source: AppSource;
+  state: SourceState;
+  entries: number;
+}
+
+/** link.rs `AppLink` (tag = "state"). */
+export type AppLink =
+  | { state: "installed"; name: string; via: AppSource; running: boolean }
+  | { state: "install_dir"; name: string; via: AppSource }
+  | {
+      state: "no_trace";
+      /** Days nothing below changed; null when nothing is below. */
+      unchanged_days: number | null;
+      /** The sources that were read. */
+      sources: AppSource[];
+      unsupported_launchers: string[];
+      save_files: number;
+      save_example: string | null;
+    }
+  | { state: "unknown"; why: string };
+
+export interface VendorSummary {
+  units: number;
+  no_trace: number;
+}
+
+export interface AppsSummary {
+  sources: SourceStatus[];
+  unsupported_launchers: string[];
+  dropped_paths: number;
+  /** A core source not read: nothing is "설치 흔적 없음" in this scan. */
+  core_gap: string | null;
+  no_trace_count: number;
+  no_trace_bytes: number;
 }
 
 export interface SourceResult {
@@ -192,6 +258,8 @@ export interface ScanSummary {
   rules_failed: string | null;
   protection_unresolved: Unresolved[];
   threshold_bytes: number;
+  /** Absent when the scan reaches no app data folder (M4b). */
+  apps?: AppsSummary;
 }
 
 export interface Skipped {

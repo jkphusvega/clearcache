@@ -8,10 +8,14 @@
 // Focus starts on [취소], Tab stays inside, Esc is [취소], and focus goes back to the box that
 // opened it however the dialog closes (`Dialog`). Both kinds add that quarantine can be undone
 // from the quarantine (M4 3A).
+// M4b: a row with an app data note shows the note and the save hint, and never offers "다시 묻지
+// 않기" (audit P-2). Save-like files make it the strong kind, naming them.
 import { useRef, useState } from "react";
 import type { FlatNode } from "../types";
 import { formatBytes, formatDate } from "../lib/format";
 import { reasonLine } from "../lib/grade";
+import { appLinkLine, PLAYER_PREFS_HINT, SAVE_HINT, saveText } from "../lib/apps";
+import { alwaysAsks } from "../lib/selection";
 import { RESTORABLE_LINE } from "../lib/quarantine";
 import { Dialog, PRIMARY, SECONDARY } from "./Dialog";
 
@@ -31,19 +35,33 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
 
   const v = node.verdict;
   const repo = node.repo_inside;
+  const link = node.app_link;
+  const saves = saveText(link);
   const title =
     repo != null
       ? "안에 git 저장소가 있는 폴더입니다"
-      : kind === "strong" || v?.grade === "user_data"
-        ? "사용자 데이터로 판정된 폴더입니다"
-        : "ClearCache가 판단하지 못한 폴더입니다";
+      : saves != null
+        ? "세이브로 보이는 파일이 있는 앱 데이터입니다"
+        : link?.state === "no_trace"
+          ? "설치 흔적을 찾지 못한 앱 데이터입니다"
+          : kind === "strong" || v?.grade === "user_data"
+            ? "사용자 데이터로 판정된 폴더입니다"
+            : "ClearCache가 판단하지 못한 폴더입니다";
+  const banner =
+    kind !== "strong"
+      ? undefined
+      : repo != null
+        ? `안에 git 저장소가 있습니다: ${repo}`
+        : saves != null
+          ? `${saves}. 지우면 다시 설치해도 이어서 할 수 없습니다`
+          : "사용자 데이터로 고정된 폴더입니다";
   const exts = node.top_exts.map((e) => `${e.ext} ${formatBytes(e.bytes)}`).join(", ");
   const canSelect = kind === "normal" || confirmed;
 
   return (
     <Dialog
       title={title}
-      banner={kind === "strong" ? (repo != null ? `안에 git 저장소가 있습니다: ${repo}` : "사용자 데이터로 고정된 폴더입니다") : undefined}
+      banner={banner}
       initialFocus={cancel}
       onCancel={onCancel}
     >
@@ -57,8 +75,10 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
         <dt className="text-fg-muted">마지막 수정일</dt>
         <dd className="tabular-nums text-fg-body">{formatDate(node.last_modified)}</dd>
         <dt className="text-fg-muted">근거</dt>
-        <dd className="text-fg-body">{v ? reasonLine(v, rulesFailed) : "—"}</dd>
+        <dd className="text-fg-body">{link ? appLinkLine(link) : v ? reasonLine(v, rulesFailed) : "—"}</dd>
       </dl>
+      {link && saves == null && <p className="mt-3 text-xs text-fg-secondary">{SAVE_HINT}</p>}
+      {link?.state === "no_trace" && <p className="mt-2 text-xs text-fg-secondary">{PLAYER_PREFS_HINT}</p>}
       <p className="mt-3 text-xs text-fg-secondary">
         고르기만 해서는 아무것도 옮겨지지 않습니다. {RESTORABLE_LINE}
       </p>
@@ -67,7 +87,7 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
           <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />이 폴더 안의 파일을 직접
           확인했습니다
         </label>
-      ) : (
+      ) : alwaysAsks(node) ? null : (
         <label className="mt-3 flex items-center gap-2 text-xs text-fg-body">
           <input type="checkbox" checked={dontAsk} onChange={(e) => setDontAsk(e.target.checked)} />
           이번 스캔 동안 다시 묻지 않기

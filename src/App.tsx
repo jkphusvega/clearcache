@@ -30,9 +30,10 @@ import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
 import { endRowIds } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
-import { asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
+import { alwaysAsks, asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
 import { SelectionBar } from "./components/SelectionBar";
 import { WarningModal } from "./components/WarningModal";
+import { AppsLine } from "./components/AppsLine";
 import { asRestoreError, purgeOutcomeText, quarantineButton, quarantineTabText, receiptLine, restoreErrorText, sevenDayText } from "./lib/quarantine";
 import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
@@ -186,7 +187,7 @@ function App() {
     const checked = isChecked(sel.rows.get(node.id)?.state);
     if (!checked) {
       const w = warningFor(node);
-      if (w === "strong" || (w === "normal" && !skipNormal)) {
+      if (w === "strong" || (w === "normal" && (!skipNormal || alwaysAsks(node)))) {
         setModal({ node, kind: w });
         return;
       }
@@ -442,6 +443,7 @@ function App() {
           />
         )}
         {result?.summary.sync_root_detection.all_failed && <Notice>{SYNC_FAILED_LINE}</Notice>}
+        {result?.summary.apps && <AppsLine apps={result.summary.apps} />}
         {refusal && <Notice>{refusal}</Notice>}
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
           {result ? (

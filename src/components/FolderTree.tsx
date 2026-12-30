@@ -2,11 +2,14 @@
 // top extensions · modified · verdict. Groups of folders matched by the same rule come first,
 // then the folder tree. Checkboxes show Rust's selection (T11/T12): a press goes back to Rust by
 // id; a box that cannot be picked is aria-disabled and says why (6A).
+// M4b: leftover app data ("설치 흔적 없음") also gets a section of its own, paged like a group but
+// with no group box: each row is checked on its own, through its warning.
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import type { Category, FlatNode, RuleGroup } from "../types";
 import { formatBytes, formatDate, formatExactBytes } from "../lib/format";
 import { sizeLabel, type SizeSel } from "../lib/sizeLabel";
 import { blockedText, reasonLine } from "../lib/grade";
+import { appLinkChip, appLinkLine, NO_TRACE_SECTION, noTraceRows, ONE_BY_ONE, vendorLine } from "../lib/apps";
 import { boxState, EMPTY_SELECTION, groupBox, type BoxState, type SelectionIndex } from "../lib/selection";
 import { filteredRows, groupViews, visibleRows, type SortKey } from "../lib/sortTree";
 import { Chevron, CloudIcon, LinkIcon, LockIcon } from "./icons";
@@ -278,9 +281,19 @@ export function FolderTree({
   );
   const views = useMemo(() => groupViews(groups, nodes, filter, sort), [groups, nodes, filter, sort]);
   const [shown, setShown] = useState<ReadonlyMap<number, number>>(new Map());
+  const leftovers = useMemo(
+    () => noTraceRows(nodes).filter((n) => filter == null || n.category === filter),
+    [nodes, filter],
+  );
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [leftShown, setLeftShown] = useState(MEMBER_PAGE);
 
   const verdictOf = (n: FlatNode) =>
-    n.verdict ? <VerdictCell verdict={n.verdict} reason={reasonLine(n.verdict, rulesFailed)} /> : <span className="text-fg-faint">—</span>;
+    n.verdict ? (
+      <VerdictCell verdict={n.verdict} reason={n.app_link ? appLinkLine(n.app_link) : reasonLine(n.verdict, rulesFailed)} />
+    ) : (
+      <span className="text-fg-faint">—</span>
+    );
   const exts = useMedia("(min-width: 1280px)");
   const date = useMedia("(min-width: 1080px)");
   const cols = useMemo(() => ({ exts, date }), [exts, date]);
@@ -308,8 +321,11 @@ export function FolderTree({
       {n.group_id != null && n.in_tree && !inGroup && <Chip>묶음에도 있음</Chip>}
       {n.parent_id == null && n.read_only_volume && <Chip>보기 전용</Chip>}
       {n.blocked?.kind === "quarantined" && <Chip>격리함으로 옮김</Chip>}
+      {n.app_link && <Chip>{appLinkChip(n.app_link)}</Chip>}
+      {n.app_vendor && <Chip>{vendorLine(n.app_vendor)}</Chip>}
     </>
   );
+  const leftBytes = leftovers.reduce((s, n) => s + n.tree_bytes, 0);
 
   return (
     <ColumnsContext.Provider value={cols}>
@@ -405,7 +421,53 @@ export function FolderTree({
               : []),
           ];
         })}
-        {views.length > 0 && <SectionRow>폴더</SectionRow>}
+        {leftovers.length > 0 && [
+          <SectionRow key="nt-section">{NO_TRACE_SECTION}</SectionRow>,
+          <Row
+            key="nt-head"
+            node={{ ...leftovers[0], id: -1_000_000, name: `${NO_TRACE_SECTION} × ${leftovers.length}개`, tree_bytes: leftBytes, logical_bytes: leftBytes, accounting: "none", exclusive_bytes: null, top_exts: [], last_modified: null, group_id: null, blocked: null, app_link: undefined }}
+            path=""
+            depth={0}
+            box={{ kind: "blocked", reason: ONE_BY_ONE }}
+            toggle={{
+              open: leftOpen,
+              onClick: () => {
+                if (leftOpen) setLeftShown(MEMBER_PAGE);
+                setLeftOpen(!leftOpen);
+              },
+            }}
+            name={
+              <>
+                <span className="truncate font-medium">{`${NO_TRACE_SECTION} × ${leftovers.length}개`}</span>
+                <span className="truncate text-xs text-fg-muted">· {ONE_BY_ONE}</span>
+              </>
+            }
+            verdict={
+              leftovers[0].verdict ? (
+                <VerdictCell verdict={leftovers[0].verdict} reason="설치 목록에서 찾지 못한 앱 데이터입니다. 하나씩 확인해서 고르세요." />
+              ) : null
+            }
+          />,
+          ...(leftOpen
+            ? leftovers.slice(0, leftShown).map((m) => (
+                <Row
+                  key={`nt-${m.id}`}
+                  node={m}
+                  path={m.path}
+                  depth={1}
+                  name={nameOf(m, filter != null, true)}
+                  verdict={verdictOf(m)}
+                  accent={filter ?? undefined}
+                  filtering={filter != null}
+                  {...selOf(m)}
+                />
+              ))
+            : []),
+          ...(leftOpen && leftovers.length > leftShown
+            ? [<MoreRow key="nt-more" left={leftovers.length - leftShown} onMore={() => setLeftShown((s) => s + MEMBER_PAGE)} />]
+            : []),
+        ]}
+        {(views.length > 0 || leftovers.length > 0) && <SectionRow>폴더</SectionRow>}
         {rows.map(({ node, depth, hasChildren, context }) => (
           <Row
             key={node.id}

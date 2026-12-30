@@ -190,6 +190,10 @@ export function blockedText(b: Blocked): string {
       return "스캔 직후 이 항목을 열어 확인하지 못해 고를 수 없습니다. 다시 스캔하세요";
     case "quarantined":
       return "격리함으로 옮겼습니다";
+    case "installed_app":
+      return `설치된 앱 ${b.name}의 설치 폴더입니다. 설정 > 앱 > 설치된 앱에서 제거하세요`;
+    case "contains_installed_app":
+      return "안에 설치된 앱의 설치 폴더가 있습니다";
   }
 }
 

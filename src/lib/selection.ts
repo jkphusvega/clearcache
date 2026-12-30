@@ -111,11 +111,20 @@ export type Warning = "none" | "normal" | "strong";
 export function warningFor(node: FlatNode): Warning {
   // Someone's clone inside a rule folder (Q3): their work, asked every time.
   if (node.repo_inside != null) return "strong";
+  // Leftover app data with save-like files (M4b): what a reinstall would have continued from.
+  if (node.app_link?.state === "no_trace" && node.app_link.save_files > 0) return "strong";
   const v = node.verdict;
   if (!v) return "none";
   if (v.grade === "user_data" && v.source === "safety") return "strong";
   if (v.grade === "user_data" || v.grade === "unknown") return "normal";
   return "none";
+}
+
+/** A row with an app data note asks every time, whatever "이번 스캔 동안 다시 묻지 않기" says, and
+ * its dialog has no such box (M4b audit P-2): the save hint must not vanish because of another
+ * "모름" row. */
+export function alwaysAsks(node: FlatNode): boolean {
+  return node.app_link != null;
 }
 
 export function memberBlockText(b: MemberBlock): string {
