@@ -164,7 +164,7 @@ describe("job result", () => {
     };
     render(<QuarantineResult summary={s} onClose={vi.fn()} />);
     const r = screen.getByRole("region", { name: "격리 결과" });
-    expect(r.textContent).toContain("격리함으로 1개 옮김 (1.0 GB) · 비우면 예상 1.0 GB · 옮기지 않음 1개");
+    expect(r.textContent).toContain("격리함으로 1개 옮김 (1.0 GB) · 지금 확보 0 · 비우면 예상 1.0 GB · 옮기지 않음 1개");
     expect(r.textContent).toContain("사용 중입니다 (0x20) · 1개");
     expect(r.textContent).toContain("C:\\b");
   });
@@ -180,6 +180,7 @@ describe("quarantine screen", () => {
       entry({ id: 4, original_path: "", item_name: "stray", status: "orphan", size_logical: 0 }),
     ],
     receipts: [
+      { id: 2, at: 1_700_100_000, entry_ids: [8], expected_bytes: 2 * GIB, measured_bytes: GIB, failed_items: 0, free_before: 1, free_after: 2, note: null },
       { id: 1, at: 1_700_000_000, entry_ids: [9], expected_bytes: GIB, measured_bytes: GIB / 2, failed_items: 0, free_before: 1, free_after: 2, note: null },
     ],
     taking_bytes: 3 * GIB,
@@ -201,6 +202,10 @@ describe("quarantine screen", () => {
     expect(rows[3].textContent).toContain("기록 없는 항목");
     const receipts = screen.getByRole("region", { name: "영수증" });
     expect(receipts.textContent).toContain("예상 1.0 GB · 실측 512.0 MB");
+    // Newest first, as Rust gives them and as the entries are listed (M4 audit note 5).
+    const lines = within(receipts).getAllByRole("listitem").map((li) => li.textContent);
+    expect(lines[0]).toContain("예상 2.0 GB");
+    expect(lines[1]).toContain("예상 1.0 GB");
   });
 
   it("purges several picked ones at once, by record", async () => {

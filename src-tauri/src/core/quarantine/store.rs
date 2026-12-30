@@ -10,7 +10,7 @@
 //! When the database cannot be opened or written, quarantine, restore and purge are all
 //! refused: nothing moves without a record. A broken file is moved aside, never deleted.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -918,37 +918,39 @@ fn container(folder: &UserFolder, e: &Entry) -> Result<Places, FsError> {
     }
 }
 
-/// Makes the records and the user's quarantine folder agree (M4 design 2), at start-up and
-/// after a failed record update. First item folders without a row get one back (from their
-/// manifest, or as `orphan`); then every unfinished or held entry is settled from the disk:
-///
-/// - `moving`: in its folder with the same file ID → `held`; still at its original place → the
-///   row and the empty folder go (stopped before the move); neither → `missing`.
-/// - `restoring`: in its folder → `held`; at the restore target → `restored`; else `missing`.
-/// - `purging`: → `partial` with what is left measured, or `deleted` when nothing is.
-/// - `held` / `partial` / `orphan` whose folder or item is gone → `missing`.
-///
-/// Anything that cannot be looked at is left as it is and noted.
-pub fn reconcile(
+fn note_change(
+    report: &mut ReconcileReport,
     store: &Store,
-    w: &DiskWrite,
-    folder: &UserFolder,
-) -> Result<ReconcileReport, StoreError> {
+    id: i64,
+    path: &str,
+    what: String,
+    ok: bool,
+) -> Result<(), StoreError> {
+    report.changes.push((id, what.clone()));
+    store.log(&LogEntry {
+        action: Action::Reconcile,
+        path: path.to_string(),
+        size_bytes: None,
+        outcome: if ok { Outcome::Ok } else { Outcome::Failed },
+        error: None,
+        detail: Some(format!("#{id} {what}")),
+    })
+}
+
+/// Step 1 of reconcile: item folders without a row get one back (from their manifest, or as
+/// `orphan`), and the id sequence moves past every item folder, so a new item never takes the
+/// number of one already in the quarantine folder. Also run before every quarantine job and
+/// by the quarantine screen, as the records can be lost while the app runs (M4 audit Q-2).
+pub fn adopt_unlisted(store: &Store, folder: &UserFolder) -> Result<ReconcileReport, StoreError> {
     let mut report = ReconcileReport::default();
     let mut note = |store: &Store, id: i64, path: &str, what: String, ok: bool| {
-        report.changes.push((id, what.clone()));
-        store.log(&LogEntry {
-            action: Action::Reconcile,
-            path: path.to_string(),
-            size_bytes: None,
-            outcome: if ok { Outcome::Ok } else { Outcome::Failed },
-            error: None,
-            detail: Some(format!("#{id} {what}")),
-        })
+        note_change(&mut report, store, id, path, what, ok)
     };
-
-    // 1. Item folders without a row.
-    let known: HashSet<i64> = store.entries()?.iter().map(|e| e.id).collect();
+    let known: HashMap<i64, String> = store
+        .entries()?
+        .into_iter()
+        .map(|e| (e.id, e.item.day))
+        .collect();
     let mut max_id = 0i64;
     let days = fsops::list(folder.dir()).map_err(|e| StoreError::Unavailable(e.to_string()))?;
     for day in days.iter().filter(|d| d.is_dir()) {
@@ -986,8 +988,23 @@ pub fn reconcile(
                 continue;
             };
             max_id = max_id.max(id);
-            if known.contains(&id) {
-                continue;
+            match known.get(&id) {
+                Some(day) if day == day_name => continue,
+                // Only when the records were lost and remade before this ran (audit Q-2): left
+                // as it is, and noted so it can be found.
+                Some(day) => {
+                    note(
+                        store,
+                        id,
+                        day_name,
+                        format!(
+                            "번호가 {day}의 기록과 겹쳐 {day_name}\\{id} 항목을 기록에 올리지 못함 (확인 필요)"
+                        ),
+                        false,
+                    )?;
+                    continue;
+                }
+                None => {}
             }
             match read_manifest(&day_dir, id) {
                 Ok(m) => {
@@ -1027,6 +1044,30 @@ pub fn reconcile(
     if max_id > 0 {
         store.bump_sequence(max_id)?;
     }
+    Ok(report)
+}
+
+/// Makes the records and the user's quarantine folder agree (M4 design 2), at start-up and
+/// after a failed record update. First item folders without a row get one back (from their
+/// manifest, or as `orphan`); then every unfinished or held entry is settled from the disk:
+///
+/// - `moving`: in its folder with the same file ID → `held`; still at its original place → the
+///   row and the empty folder go (stopped before the move); neither → `missing`.
+/// - `restoring`: in its folder → `held`; at the restore target → `restored`; else `missing`.
+/// - `purging`: → `partial` with what is left measured, or `deleted` when nothing is.
+/// - `held` / `partial` / `orphan` whose folder or item is gone → `missing`.
+///
+/// Anything that cannot be looked at is left as it is and noted.
+pub fn reconcile(
+    store: &Store,
+    w: &DiskWrite,
+    folder: &UserFolder,
+) -> Result<ReconcileReport, StoreError> {
+    // 1. Item folders without a row.
+    let mut report = adopt_unlisted(store, folder)?;
+    let mut note = |store: &Store, id: i64, path: &str, what: String, ok: bool| {
+        note_change(&mut report, store, id, path, what, ok)
+    };
 
     // 2. Rows against the disk.
     for e in store.entries()? {
@@ -1215,12 +1256,15 @@ pub fn reconcile(
                     )?;
                 }
                 Ok((bytes, unreadable)) => {
-                    let why = (unreadable > 0).then(|| format!("읽지 못한 폴더 {unreadable}개"));
+                    // A folder not looked into makes the size unknown, not smaller (audit Q-3).
+                    let why = (unreadable > 0).then(|| {
+                        format!("읽지 못한 폴더 {unreadable}개, 확인된 남은 {bytes}바이트")
+                    });
                     store.transition(
                         e.id,
                         &[Status::Purging],
                         Status::Partial,
-                        Some(bytes),
+                        (unreadable == 0).then_some(bytes),
                         why.as_deref(),
                     )?;
                     note(

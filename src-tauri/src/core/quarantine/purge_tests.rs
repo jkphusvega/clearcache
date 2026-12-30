@@ -169,7 +169,7 @@ fn s5_a_locked_file_leaves_partial_and_a_retry_finishes() {
             first_error,
             ..
         } => {
-            assert_eq!((*failed, *remaining_bytes), (1, 200));
+            assert_eq!((*failed, *remaining_bytes), (1, Some(200)));
             assert!(first_error.as_deref().unwrap().contains("b.bin"));
         }
         other => panic!("{other:?}"),

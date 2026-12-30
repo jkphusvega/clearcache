@@ -394,7 +394,8 @@ export type PurgeSkip =
 
 export type PurgeOutcome =
   | { kind: "deleted"; deleted: number }
-  | { kind: "partial"; deleted: number; failed: number; remaining_bytes: number; first_error: string | null }
+  /** `remaining_bytes` is null when a folder that stayed could not be looked into. */
+  | { kind: "partial"; deleted: number; failed: number; remaining_bytes: number | null; first_error: string | null }
   | { kind: "skipped"; why: PurgeSkip };
 
 export interface PurgeReport {

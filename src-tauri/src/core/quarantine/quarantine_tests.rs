@@ -876,7 +876,7 @@ fn t4_progress_reports_each_item() {
 fn t7_overview_lists_what_is_held_and_what_it_takes() {
     let fx = scan(npm);
     fx.quarantine(&[NPM]);
-    let o = overview(&fx.env);
+    let o = overview(&fx.session, &fx.env);
     assert_eq!(o.blocked, None);
     assert_eq!(o.entries.len(), 1);
     let e = &o.entries[0];
@@ -886,7 +886,7 @@ fn t7_overview_lists_what_is_held_and_what_it_takes() {
 
     let id = e.id;
     restore::restore(&fx.session, &fx.env, id, restore::How::Original, &NoPick).unwrap();
-    let o = overview(&fx.env);
+    let o = overview(&fx.session, &fx.env);
     assert!(
         o.entries.is_empty(),
         "a restored entry is history, not the list"
@@ -977,4 +977,205 @@ fn t7_startup_waits_for_no_job() {
     fx.quarantine(&[NPM]);
     let _job = fx.session.begin_job().unwrap();
     assert!(startup(&fx.session, &fx.env).is_err());
+}
+
+// ----- M4 audit (2026-12-30) -----
+mod m4_audit {
+    use super::*;
+    use crate::core::quarantine::purge::{purge, PurgeOutcome};
+    use crate::core::testzone::deny_list;
+
+    const PIP: &str = r"AppData\Local\pip\Cache";
+
+    fn npm_and_pip(h: &Path) {
+        npm(h);
+        write_file(&h.join(PIP).join("x.bin"), 10);
+    }
+
+    /// Q-1: once held, the item cannot be renamed away by another program, so the checks that
+    /// read it by path see what moves. Here another program tries to move it into a sync root
+    /// found only by its marker (S7) and leave a fresh folder under the old name.
+    #[test]
+    fn q1_held_item_cannot_be_renamed_away_before_it_moves() {
+        let mut fx = scan(npm);
+        fx.select(&[fx.id(NPM)]);
+        let item = fx.path(NPM);
+        let synced = fx.path(r"AppData\Local\Dropbox");
+        write_file(&synced.join(".dropbox"), 1);
+        let to = synced.join("npm-cache");
+        let seen = Arc::new(Mutex::new(None));
+        let s = seen.clone();
+        fx.env.hook = Some(Box::new(move |at, _| {
+            if at == Point::AfterHold {
+                let r = fs::rename(&item, &to).map_err(|e| e.raw_os_error());
+                if r.is_ok() {
+                    write_file(&item.join("fresh.txt"), 1);
+                }
+                *s.lock().unwrap() = Some(r);
+            }
+            Flow::Go
+        }));
+        let r = fx.run().unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(Err(Some(32))),
+            "the other program's rename is refused (sharing violation)"
+        );
+        assert_eq!(r.moved(), 1);
+        let e = fx.store().entries().unwrap().remove(0);
+        assert!(
+            e.item.original_path.ends_with(r"Local\npm-cache"),
+            "{}",
+            e.item.original_path
+        );
+        assert!(!fx.path(r"AppData\Local\Dropbox\npm-cache").exists());
+        assert!(fx.inside(&e).join("b.bin").exists());
+    }
+
+    /// Lost records, as an older day's item: the day folder and manifest say 2020-01-01.
+    fn lose_records_of_an_older_item(fx: &Fx) -> PathBuf {
+        assert_eq!(fx.quarantine(&[NPM]).moved(), 1);
+        let old = fx.store().entries().unwrap().remove(0);
+        assert_eq!(old.id, 1);
+        let user = fx.folder().path().to_path_buf();
+        let earlier = "2020-01-01";
+        fs::rename(user.join(&old.item.day), user.join(earlier)).unwrap();
+        let mpath = user.join(earlier).join("1.json");
+        let mut m: store::Manifest = serde_json::from_slice(&fs::read(&mpath).unwrap()).unwrap();
+        m.day = earlier.into();
+        fs::write(&mpath, serde_json::to_vec(&m).unwrap()).unwrap();
+        fs::remove_file(&fx.env.db).unwrap();
+        user.join(earlier).join("1").join("npm-cache").join("b.bin")
+    }
+
+    fn listed(fx: &Fx) -> Vec<(i64, String)> {
+        let mut v: Vec<(i64, String)> = overview(&fx.session, &fx.env)
+            .entries
+            .into_iter()
+            .map(|e| (e.id, e.item_name))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Q-2: records lost while the app runs. The quarantine screen gets the item back from its
+    /// manifest; the next item takes a new number; a restart keeps both.
+    #[test]
+    fn q2_records_lost_mid_session_come_back_on_the_quarantine_screen() {
+        let fx = scan(npm_and_pip);
+        let kept = lose_records_of_an_older_item(&fx);
+        assert_eq!(listed(&fx), vec![(1, "npm-cache".into())]);
+        let size = fx.store().entries().unwrap()[0].item.size_logical;
+        assert!(size > 0);
+        assert_eq!(overview(&fx.session, &fx.env).taking_bytes, size);
+        assert_eq!(fx.quarantine(&[PIP]).moved(), 1);
+        assert_eq!(
+            listed(&fx),
+            vec![(1, "npm-cache".into()), (2, "Cache".into())]
+        );
+        startup(&fx.session, &fx.env).unwrap();
+        assert_eq!(
+            listed(&fx),
+            vec![(1, "npm-cache".into()), (2, "Cache".into())]
+        );
+        assert!(kept.exists());
+    }
+
+    /// Q-2: the same loss with no screen in between: the quarantine job itself first gives the
+    /// older item its row back and numbers past it.
+    #[test]
+    fn q2_quarantine_after_lost_records_numbers_past_held_items() {
+        let fx = scan(npm_and_pip);
+        lose_records_of_an_older_item(&fx);
+        assert_eq!(fx.quarantine(&[PIP]).moved(), 1);
+        let rows: Vec<(i64, String)> = fx
+            .store()
+            .entries()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.id, e.item.day))
+            .collect();
+        assert!(rows.contains(&(1, "2020-01-01".into())), "{rows:?}");
+        assert!(rows.iter().any(|(id, _)| *id == 2), "{rows:?}");
+        startup(&fx.session, &fx.env).unwrap();
+        assert_eq!(fx.store().entries().unwrap().len(), 2);
+    }
+
+    /// Q-2: a number already taken by another day's record is not adopted silently: the log
+    /// says so and nothing on disk changes.
+    #[test]
+    fn q2_item_folder_whose_number_another_day_took_is_noted() {
+        let fx = scan(npm);
+        assert_eq!(fx.quarantine(&[NPM]).moved(), 1);
+        let user = fx.folder().path().to_path_buf();
+        let stray = user.join("2020-01-01").join("1").join("x");
+        write_file(&stray.join("a.bin"), 5);
+        let rep = startup(&fx.session, &fx.env).unwrap().unwrap();
+        assert!(
+            rep.changes
+                .iter()
+                .any(|(id, what)| *id == 1 && what.contains("확인 필요")),
+            "{rep:?}"
+        );
+        assert_eq!(fx.store().entries().unwrap().len(), 1);
+        assert!(stray.join("a.bin").exists());
+    }
+
+    /// Q-3: a folder that stays unread makes what is left unknown, not 0 B, and access denied
+    /// is not called only "in use".
+    #[test]
+    fn q3_unlistable_folder_leaves_partial_with_unknown_size() {
+        let fx = scan(|h| {
+            write_file(&h.join(NPM).join(r"_cacache\big.bin"), 50_000);
+            write_file(&h.join(NPM).join("b.bin"), 200);
+        });
+        assert_eq!(fx.quarantine(&[NPM]).moved(), 1);
+        let e = fx.store().entries().unwrap().remove(0);
+        let inside = fx.inside(&e);
+        let deny = deny_list(&inside.join("_cacache"));
+        let rep = purge(&fx.session, &fx.env, &[e.id], &mut |_| {}).unwrap();
+        let got = fx.store().get(e.id).unwrap().unwrap();
+        let o = overview(&fx.session, &fx.env);
+        drop(deny);
+        match &rep.items[0].1 {
+            PurgeOutcome::Partial {
+                remaining_bytes,
+                first_error,
+                ..
+            } => {
+                assert_eq!(*remaining_bytes, None);
+                assert!(
+                    first_error.as_deref().unwrap().contains("권한이 없음"),
+                    "{first_error:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!((got.status, got.remaining_bytes), (Status::Partial, None));
+        assert_eq!(o.taking_bytes, got.item.size_logical, "counted at its size");
+        assert!(inside.join(r"_cacache\big.bin").exists());
+    }
+
+    /// Note 4: an entry that fails before anything is deleted counts on the receipt.
+    #[test]
+    fn receipt_counts_an_entry_that_failed_to_start() {
+        let fx = scan(npm_and_pip);
+        assert_eq!(fx.quarantine(&[NPM, PIP]).moved(), 2);
+        let entries = fx.store().entries().unwrap();
+        let (a, b) = (&entries[0], &entries[1]);
+        let container = fx.inside(b).parent().unwrap().to_path_buf();
+        let deny = deny_list(&container);
+        let rep = purge(&fx.session, &fx.env, &[a.id, b.id], &mut |_| {}).unwrap();
+        drop(deny);
+        assert!(
+            matches!(rep.items[0].1, PurgeOutcome::Deleted { .. }),
+            "{rep:?}"
+        );
+        assert!(
+            matches!(rep.items[1].1, PurgeOutcome::Skipped { .. }),
+            "{rep:?}"
+        );
+        let receipt = rep.receipt.expect("one entry started");
+        assert_eq!((receipt.entry_ids, receipt.failed_items), (vec![a.id], 1));
+    }
 }

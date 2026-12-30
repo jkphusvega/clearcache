@@ -30,7 +30,7 @@ export function QuarantineResult({ summary, onClose }: { summary: QuarantineSumm
       <div className="flex items-start justify-between gap-3">
         <p className="tabular-nums" role="status">
           <span className="font-medium">격리함으로 {r.moved}개 옮김</span>
-          {r.moved > 0 && ` (${formatBytes(r.movedBytes)})${expect}`}
+          {r.moved > 0 && ` (${formatBytes(r.movedBytes)}) · 지금 확보 0${expect}`}
           {r.skipped.length > 0 && ` · 옮기지 않음 ${r.skipped.reduce((s, g) => s + g.paths.length, 0)}개`}
           {summary.cancelled && " · 중지했습니다"}
         </p>

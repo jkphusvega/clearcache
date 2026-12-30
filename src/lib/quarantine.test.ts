@@ -118,6 +118,9 @@ describe("purge, restore and receipts", () => {
     expect(purgeOutcomeText({ kind: "partial", deleted: 3, failed: 1, remaining_bytes: 200, first_error: null })).toBe(
       "일부 남음: 1개를 지우지 못했습니다 (남은 200 B). 다시 완전 삭제하면 이어서 지웁니다",
     );
+    expect(purgeOutcomeText({ kind: "partial", deleted: 3, failed: 1, remaining_bytes: null, first_error: null })).toBe(
+      "일부 남음: 1개를 지우지 못했습니다 (남은 크기 모름). 다시 완전 삭제하면 이어서 지웁니다",
+    );
     expect(purgeOutcomeText({ kind: "skipped", why: { kind: "gone" } })).toBe("격리함에 없습니다. 찾을 수 없음으로 기록했습니다");
   });
 

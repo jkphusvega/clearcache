@@ -183,7 +183,7 @@ export function purgeOutcomeText(o: PurgeOutcome): string {
     case "deleted":
       return "완전히 지웠습니다";
     case "partial":
-      return `일부 남음: ${o.failed}개를 지우지 못했습니다 (남은 ${formatBytes(o.remaining_bytes)}). 다시 완전 삭제하면 이어서 지웁니다`;
+      return `일부 남음: ${o.failed}개를 지우지 못했습니다 (${o.remaining_bytes != null ? `남은 ${formatBytes(o.remaining_bytes)}` : "남은 크기 모름"}). 다시 완전 삭제하면 이어서 지웁니다`;
     case "skipped":
       return purgeSkipText(o.why);
   }

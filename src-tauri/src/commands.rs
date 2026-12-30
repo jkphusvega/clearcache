@@ -295,8 +295,9 @@ pub fn cancel_quarantine(jobs: State<'_, Arc<Jobs>>) {
 /// The quarantine screen: entries, receipts, the space they take, the 7-day notice, and why
 /// nothing can be done when that is so (run as administrator).
 #[tauri::command]
-pub async fn list_quarantine() -> Result<Overview, String> {
-    tauri::async_runtime::spawn_blocking(|| env().map(|e| quarantine::overview(&e)))
+pub async fn list_quarantine(session: State<'_, Arc<ScanSession>>) -> Result<Overview, String> {
+    let session = session.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || env().map(|e| quarantine::overview(&session, &e)))
         .await
         .map_err(|e| e.to_string())?
 }

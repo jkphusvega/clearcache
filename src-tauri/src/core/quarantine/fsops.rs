@@ -88,6 +88,11 @@ pub enum FsError {
 impl std::fmt::Display for FsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // Access denied is grouped here (eng review C2), so it is named: the user then
+            // looks for permissions as well as for another program (M4 audit Q-3).
+            FsError::InUse(code) if is_access_denied(code) => {
+                write!(f, "사용 중이거나 권한이 없음 ({code})")
+            }
             FsError::InUse(code) => write!(f, "사용 중 ({code})"),
             FsError::NameCollision => f.write_str("같은 이름이 이미 있음"),
             FsError::NotSameDevice => f.write_str("다른 드라이브"),
@@ -102,6 +107,11 @@ impl std::fmt::Display for FsError {
 }
 
 const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
+
+/// The code `InUse` keeps is access denied (`STATUS_ACCESS_DENIED`, `ERROR_ACCESS_DENIED`).
+fn is_access_denied(code: &str) -> bool {
+    code == "NTSTATUS 0xC0000022" || code == "Win32 0x80070005"
+}
 const STATUS_SHARING_VIOLATION: i32 = 0xC000_0043_u32 as i32;
 const STATUS_LOCK_NOT_GRANTED: i32 = 0xC000_0055_u32 as i32;
 const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
@@ -503,23 +513,26 @@ pub fn look_at(path: &Path) -> Result<Info, FsError> {
 pub enum Access {
     /// To look at: attributes and identity only.
     Look,
-    /// To move: also `DELETE` (renaming needs it). Shared fully, so the open itself never
-    /// blocks another program (M4 design 3, step 9).
+    /// To move: also `DELETE` (renaming needs it), shared for reading and writing but not
+    /// for delete (M4 audit Q-1): while this handle is open no other program can rename or
+    /// delete the item, so every check that reads it by path sees what will move. The open
+    /// fails as in use only when another program already has it open with delete access, and
+    /// the rename would have failed then too.
     Move,
 }
 
 /// Opens `name` inside `parent` without following a link.
 pub fn open_in(parent: &Handle, name: &OsStr, access: Access) -> Result<Handle, FsError> {
     let wide = component(name)?;
-    let rights = match access {
-        Access::Look => FILE_READ_ATTRIBUTES,
-        Access::Move => FILE_READ_ATTRIBUTES | DELETE,
+    let (rights, share) = match access {
+        Access::Look => (FILE_READ_ATTRIBUTES, SHARE_ALL),
+        Access::Move => (FILE_READ_ATTRIBUTES | DELETE, SHARE_NO_DELETE),
     };
     nt_open(
         Some(parent),
         &wide,
         rights,
-        SHARE_ALL,
+        share,
         FILE_OPEN,
         NTCREATEFILE_CREATE_OPTIONS(0),
         None,
@@ -997,6 +1010,9 @@ pub struct DeleteReport {
     pub failed: u64,
     /// Sizes of the files that remain, from their listing.
     pub remaining_bytes: u64,
+    /// Folders that stayed without being opened or listed: what is inside them is not in
+    /// `remaining_bytes`, which is then only a lower bound (M4 audit Q-3).
+    pub unmeasured: u64,
     /// The first few failures: path relative to the item, and why.
     pub errors: Vec<(PathBuf, FsError)>,
 }
@@ -1015,6 +1031,11 @@ impl DeleteReport {
     /// Nothing is left.
     pub fn complete(&self) -> bool {
         self.failed == 0
+    }
+
+    /// What is left, when it is known: `None` once a folder could not be looked into.
+    pub fn left(&self) -> Option<u64> {
+        (self.unmeasured == 0).then_some(self.remaining_bytes)
     }
 }
 
@@ -1059,7 +1080,10 @@ pub fn delete_tree(
                 todo,
                 kept_inside: false,
             }),
-            Err(e) => report.fail(top_rel, 0, e),
+            Err(e) => {
+                report.unmeasured += 1;
+                report.fail(top_rel, 0, e);
+            }
         },
         (h, i) => match delete_handle(&h) {
             Ok(()) => {
@@ -1091,6 +1115,9 @@ pub fn delete_tree(
         let (h, i) = match open_for_delete(&frame.handle, &entry.name, entry.is_dir()) {
             Ok(x) => x,
             Err(e) => {
+                if entry.is_dir() {
+                    report.unmeasured += 1;
+                }
                 report.fail(rel, bytes, e);
                 keep(&mut stack);
                 continue;
@@ -1105,6 +1132,7 @@ pub fn delete_tree(
                     kept_inside: false,
                 }),
                 Err(e) => {
+                    report.unmeasured += 1;
                     report.fail(rel, 0, e);
                     keep(&mut stack);
                 }

@@ -327,6 +327,12 @@ pub fn quarantine(
         })?
         .id
         .volume;
+    // Item folders the records do not know get their rows back first, and new ids start past
+    // them: the records can be lost while the app runs (audit Q-2).
+    store::adopt_unlisted(&store, &folder).map_err(|e| {
+        log_refusal(env, Some(&store), &e.to_string());
+        Refused::Store(e)
+    })?;
     // 5. Sync roots detected again, every protected place resolved again (S7).
     let ctx = (env.protect)();
     let plans = session
@@ -1098,19 +1104,31 @@ pub struct Overview {
 }
 
 /// What the quarantine screen and the selection bar show. An elevated run reads nothing, as
-/// it changes nothing (a database it created would not be the user's).
-pub fn overview(env: &Env) -> Overview {
+/// it changes nothing (a database it created would not be the user's). When no job runs and
+/// the user's quarantine folder exists, item folders without a row get theirs back first, so
+/// records lost while the app runs do not hide what is held (audit Q-2).
+pub fn overview(session: &Arc<ScanSession>, env: &Env) -> Overview {
     let blocked = |why: String| Overview {
         blocked: Some(why),
         ..Overview::default()
     };
-    if let Err(e) = guard::begin() {
-        return blocked(e.to_string());
-    }
+    let w = match guard::begin() {
+        Ok(w) => w,
+        Err(e) => return blocked(e.to_string()),
+    };
     let store = match Store::open(&env.db) {
         Ok(o) => o.store,
         Err(e) => return blocked(e.to_string()),
     };
+    let folder_exists = guard::user_sid().is_ok_and(|sid| env.root.join(sid).exists());
+    if folder_exists {
+        if let Ok(_job) = session.begin_job() {
+            if let Ok(folder) = guard::open_user_folder(&w, &env.root) {
+                // A failure leaves the list as the records have it; the log notes it.
+                let _ = store::adopt_unlisted(&store, &folder);
+            }
+        }
+    }
     let (entries, receipts) = match (store.entries(), store.receipts()) {
         (Ok(e), Ok(r)) => (e, r),
         (Err(e), _) | (_, Err(e)) => return blocked(e.to_string()),
@@ -1133,7 +1151,8 @@ fn summarize(entries: Vec<store::Entry>, receipts: Vec<store::Receipt>, now: i64
                     o.old_bytes += e.item.size_logical;
                 }
             }
-            Status::Partial => o.taking_bytes += e.remaining_bytes.unwrap_or(0),
+            // Unknown what is left: counted at its size, as the screen's row shows it.
+            Status::Partial => o.taking_bytes += e.remaining_bytes.unwrap_or(e.item.size_logical),
             _ => {}
         }
         o.entries.push(EntryView {

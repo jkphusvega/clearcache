@@ -120,7 +120,7 @@ export function QuarantineView({ overview, locked, onRestore, onPurge }: Props) 
         <section aria-label="영수증" className="max-h-48 shrink-0 overflow-auto rounded-lg border border-line bg-surface px-4 py-3">
           <h2 className="text-xs font-semibold text-fg-secondary">영수증</h2>
           <ul className="mt-1.5 space-y-1 text-xs">
-            {[...overview.receipts].reverse().map((r) => {
+            {overview.receipts.map((r) => {
               const l = receiptLine(r);
               return (
                 <li key={r.id} className="tabular-nums text-fg-body">

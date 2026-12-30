@@ -46,10 +46,11 @@ pub enum PurgeOutcome {
         deleted: u64,
     },
     /// Something stayed (S5): recorded `partial` with what is left; purging it again goes on.
+    /// `remaining_bytes` is `None` when a folder that stayed could not be looked into.
     Partial {
         deleted: u64,
         failed: u64,
-        remaining_bytes: u64,
+        remaining_bytes: Option<u64>,
         first_error: Option<String>,
     },
     Skipped {
@@ -150,6 +151,11 @@ fn run(
                 done.outcome
             }
             Err(why) => {
+                // Failed before anything was deleted: still a failure on the receipt (audit
+                // note 4). Refusals (not found, not purgeable, gone) are not.
+                if matches!(why, PurgeSkip::Failed { .. }) {
+                    failed += 1;
+                }
                 let path = store
                     .get(id)
                     .ok()
@@ -281,26 +287,32 @@ fn one(
             folder,
             id,
             Status::Partial,
-            Some(report.remaining_bytes),
+            report.left(),
             first_error.as_deref(),
         );
         PurgeOutcome::Partial {
             deleted: report.deleted,
             failed: report.failed,
-            remaining_bytes: report.remaining_bytes,
+            remaining_bytes: report.left(),
             first_error,
         }
     };
     let (result, error) = match &outcome {
         PurgeOutcome::Partial {
             failed,
-            remaining_bytes,
             first_error,
             ..
         } => (
             Outcome::Partial,
             Some(format!(
-                "남은 항목 {failed}개, {remaining_bytes}바이트. {}",
+                "남은 항목 {failed}개, {}. {}",
+                match report.left() {
+                    Some(b) => format!("{b}바이트"),
+                    None => format!(
+                        "크기 모름(확인된 {}바이트, 읽지 못한 폴더 {}개)",
+                        report.remaining_bytes, report.unmeasured
+                    ),
+                },
                 first_error.as_deref().unwrap_or("")
             )),
         ),
