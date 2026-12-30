@@ -1,0 +1,166 @@
+//! One module per place installed apps are listed. Each returns what it found and how reading
+//! went; none stops another (a failure is a state, never a panic or an early return of the
+//! whole inventory). Install locations come back as raw text: `inventory` resolves and filters
+//! them in one place (R2-15).
+
+pub mod games;
+pub mod programs;
+pub mod steam;
+pub mod uninstall;
+
+use super::{AppSource, SourceState};
+
+/// An app as a source read it, before its install locations are resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawEntry {
+    pub source: AppSource,
+    pub name: String,
+    pub publisher: Option<String>,
+    /// Folders as written (quotes and arguments already removed, `%VAR%` already expanded).
+    pub dirs: Vec<String>,
+    pub exe_names: Vec<String>,
+    pub tokens: Vec<String>,
+}
+
+impl RawEntry {
+    pub fn new(source: AppSource, name: impl Into<String>) -> Self {
+        Self {
+            source,
+            name: name.into(),
+            publisher: None,
+            dirs: Vec::new(),
+            exe_names: Vec::new(),
+            tokens: Vec::new(),
+        }
+    }
+}
+
+/// What one source gives back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceOut {
+    pub state: SourceState,
+    pub entries: Vec<RawEntry>,
+    /// Values dropped before resolving (a `%VAR%` that does not expand).
+    pub dropped: u32,
+}
+
+impl SourceOut {
+    pub fn absent() -> Self {
+        Self {
+            state: SourceState::Absent,
+            entries: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    pub fn failed(why: impl Into<String>) -> Self {
+        Self {
+            state: SourceState::Failed(why.into()),
+            entries: Vec::new(),
+            dropped: 0,
+        }
+    }
+}
+
+/// Counts the parts of a source that could not be read, for a `Partial` reason.
+#[derive(Debug, Default)]
+pub struct Misses(Vec<String>);
+
+impl Misses {
+    pub fn add(&mut self, what: impl Into<String>) {
+        self.0.push(what.into());
+    }
+
+    /// `Ok` when nothing was missed, else `Partial` naming the first miss and how many more.
+    pub fn state(&self) -> SourceState {
+        match self.0.as_slice() {
+            [] => SourceState::Ok,
+            [one] => SourceState::Partial(one.clone()),
+            [first, rest @ ..] => SourceState::Partial(format!("{first} 외 {}건", rest.len())),
+        }
+    }
+}
+
+/// The program base name of a path or command line (`C:\x\Game.exe` → `Game`), when it ends
+/// in `.exe`. Uninstallers and updaters say nothing about the app and are left out.
+pub fn exe_base(path: &str) -> Option<String> {
+    let file = path.rsplit(['\\', '/']).next()?;
+    let stem = file.get(..file.len().checked_sub(4)?)?;
+    if !file.get(file.len() - 4..)?.eq_ignore_ascii_case(".exe") || stem.is_empty() {
+        return None;
+    }
+    let lower = stem.to_lowercase();
+    let generic = ["unins", "uninst", "setup", "update", "msiexec", "install"];
+    (!generic.iter().any(|g| lower.starts_with(g))).then(|| stem.to_string())
+}
+
+/// The program path at the start of a command line: `"C:\x y\a.exe" /S` or `C:\x y\a.exe /S`
+/// or `C:\x\a.exe,0` (an icon index). `None` when there is no `.exe` in it.
+pub fn command_program(cmd: &str) -> Option<String> {
+    let cmd = cmd.trim();
+    if let Some(rest) = cmd.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(rest[..end].to_string());
+    }
+    let lower = cmd.to_lowercase();
+    let end = lower.find(".exe")? + 4;
+    cmd.get(..end).map(str::to_string)
+}
+
+/// The folder holding a program path (`C:\x\a.exe` → `C:\x`).
+pub fn parent_dir(program: &str) -> Option<String> {
+    let (dir, _) = program.rsplit_once('\\')?;
+    (!dir.is_empty()).then(|| dir.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_command_lines_give_their_program_and_folder() {
+        let cases = [
+            (
+                r#""C:\Program Files\X\unins000.exe" /SILENT"#,
+                Some(r"C:\Program Files\X\unins000.exe"),
+            ),
+            (
+                r"C:\Program Files\X\uninstall.exe /S",
+                Some(r"C:\Program Files\X\uninstall.exe"),
+            ),
+            (r"C:\Games\X\x.EXE,0", Some(r"C:\Games\X\x.EXE")),
+            (
+                r#""C:\Users\me\AppData\Local\Discord\Update.exe" --uninstall"#,
+                Some(r"C:\Users\me\AppData\Local\Discord\Update.exe"),
+            ),
+            (r"MsiExec.exe /X{1234}", Some("MsiExec.exe")),
+            (r"C:\x\icon.ico", None),
+            ("\"unterminated", None),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(command_program(cmd).as_deref(), want, "{cmd}");
+        }
+        assert_eq!(
+            parent_dir(r"C:\Games\X\x.exe").as_deref(),
+            Some(r"C:\Games\X")
+        );
+        assert_eq!(parent_dir("MsiExec.exe"), None);
+        assert_eq!(exe_base(r"C:\Games\X\Game.exe").as_deref(), Some("Game"));
+        assert_eq!(exe_base(r"C:\Games\X\unins000.exe"), None);
+        assert_eq!(exe_base(r"C:\Games\X\Update.exe"), None);
+        assert_eq!(exe_base(r"C:\Games\X\a.dll"), None);
+        assert_eq!(exe_base(".exe"), None);
+        assert_eq!(exe_base("한.exe").as_deref(), Some("한"));
+    }
+
+    #[test]
+    fn apps_misses_name_the_first_and_count_the_rest() {
+        let mut m = Misses::default();
+        assert_eq!(m.state(), SourceState::Ok);
+        m.add("a");
+        assert_eq!(m.state(), SourceState::Partial("a".into()));
+        m.add("b");
+        m.add("c");
+        assert_eq!(m.state(), SourceState::Partial("a 외 2건".into()));
+    }
+}

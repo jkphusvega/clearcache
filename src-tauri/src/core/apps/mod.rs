@@ -11,6 +11,9 @@
 
 pub mod data;
 pub mod env;
+pub mod inventory;
+pub mod sources;
+pub mod vdf;
 
 use serde::Serialize;
 
