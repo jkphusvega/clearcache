@@ -22,7 +22,7 @@ use super::walk::Member;
 use super::{FlatNode, GIB};
 use crate::core::apps::data::AppsData;
 use crate::core::apps::link::{self, AppLink, VendorSummary};
-use crate::core::apps::{names, AppInventory};
+use crate::core::apps::{names, AppInventory, AppSource};
 use crate::core::paths;
 use crate::core::protect::{CanonPath, ProtectContext, Protection, Protections, Reason, Stop};
 use crate::core::quarantine::fsops::FileId;
@@ -707,6 +707,24 @@ fn own_name(x: &FlatNode) -> String {
         .unwrap_or_else(|| x.name.clone())
 }
 
+/// A row at or inside an installed app's install folder: blocked, and in its column so it folds
+/// into the install folder's row (M4b audit P-4). A rule or safety reason keeps its own verdict.
+fn mark_inside(x: &mut FlatNode, name: &str) {
+    if x.blocked.is_some() {
+        return;
+    }
+    let Some(v) = x
+        .verdict
+        .as_mut()
+        .filter(|v| v.source == VerdictSource::None)
+    else {
+        return;
+    };
+    v.action = Action::UninstallApp;
+    x.category = Some(v.category());
+    x.blocked = Some(Blocked::InstalledApp { name: name.into() });
+}
+
 fn is_below(parent: &[Option<usize>], mut i: usize, anc: usize) -> bool {
     while let Some(p) = parent[i] {
         if p == anc {
@@ -825,37 +843,51 @@ fn annotate_apps(
         };
         keep[i] = true;
         if let AppLink::InstallDir { name, .. } = &note {
-            let x = &mut nodes[i];
-            let v = x.verdict.as_mut().expect("checked above");
-            v.action = Action::UninstallApp;
-            x.category = Some(v.category());
-            x.blocked = Some(Blocked::InstalledApp { name: name.clone() });
+            mark_inside(&mut nodes[i], name);
             install_dirs.push((i, name.clone()));
         }
         nodes[i].app_link = Some(note);
     }
-    // An install folder blocks what is inside it (unless a rule or safety reason judged that
-    // row) and, like a protection, every row above it (audit P-1).
+    // A unit noted as an install folder (the install location may be deeper) blocks every row
+    // inside it.
     for (i, name) in install_dirs {
         // Pre-order: the rows inside come right after it.
         for (j, x) in nodes.iter_mut().enumerate().skip(i + 1) {
             if !is_below(parent, j, i) {
                 break;
             }
-            let plain = x
-                .verdict
-                .as_ref()
-                .is_some_and(|v| v.source == VerdictSource::None);
-            if plain && x.blocked.is_none() {
-                x.blocked = Some(Blocked::InstalledApp { name: name.clone() });
-            }
+            mark_inside(x, &name);
         }
-        let mut p = parent[i];
-        while let Some(q) = p {
-            if nodes[q].blocked.is_none() {
-                nodes[q].blocked = Some(Blocked::ContainsInstalledApp);
+    }
+    // Every install location the inventory knows, not only those a unit found: a small launcher
+    // folder, a rule-judged one, or the vendor folder itself still blocks the rows at or inside
+    // it and, like a protection, every row above it (audit P-1, M4b audit P-1).
+    let dirs: Vec<(&CanonPath, &str)> = apps
+        .inventory
+        .entries
+        .iter()
+        .filter(|e| e.source != AppSource::Processes)
+        .flat_map(|e| e.install_dirs.iter().map(move |d| (d, e.name.as_str())))
+        .collect();
+    if !dirs.is_empty() {
+        for x in nodes.iter_mut() {
+            if x.path.is_empty() {
+                continue;
             }
-            p = parent[q];
+            let Some(p) = CanonPath::new(Path::new(&x.path)) else {
+                continue;
+            };
+            if let Some((d, name)) = dirs.iter().find(|(d, _)| p.starts_with(d)) {
+                mark_inside(x, name);
+                // The install folder itself, whatever judged it.
+                if x.blocked.is_none() && p == **d {
+                    x.blocked = Some(Blocked::InstalledApp {
+                        name: (*name).into(),
+                    });
+                }
+            } else if x.blocked.is_none() && dirs.iter().any(|(d, _)| d.starts_with(&p)) {
+                x.blocked = Some(Blocked::ContainsInstalledApp);
+            }
         }
     }
     for v in vendors {
@@ -866,14 +898,23 @@ fn annotate_apps(
         if notes.is_empty() {
             continue;
         }
-        let no_trace = notes
-            .iter()
-            .filter(|l| matches!(l, AppLink::NoTrace { .. }))
-            .count();
-        nodes[v].app_vendor = Some(VendorSummary {
+        let mut sum = VendorSummary {
             units: notes.len() as u32,
-            no_trace: no_trace as u32,
-        });
+            no_trace: 0,
+            installed: 0,
+            save_files: 0,
+        };
+        for l in notes {
+            match l {
+                AppLink::NoTrace { save_files, .. } => {
+                    sum.no_trace += 1;
+                    sum.save_files += save_files;
+                }
+                AppLink::Installed { .. } => sum.installed += 1,
+                _ => {}
+            }
+        }
+        nodes[v].app_vendor = Some(sum);
         keep[v] = true;
     }
     keep

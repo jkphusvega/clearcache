@@ -209,6 +209,10 @@ export type AppLink =
 export interface VendorSummary {
   units: number;
   no_trace: number;
+  /** Of the units, "설치됨" (an install folder blocks the vendor instead). */
+  installed: number;
+  /** Save-like files in its "설치 흔적 없음" products. */
+  save_files: number;
 }
 
 export interface AppsSummary {

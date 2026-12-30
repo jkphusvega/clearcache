@@ -371,6 +371,7 @@ describe("WarningModal (3A, 6A)", () => {
         {open && (
           <WarningModal
             node={shown}
+            nodes={[shown]}
             kind={kind}
             rulesFailed={false}
             onCancel={() => setOpen(false)}

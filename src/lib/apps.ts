@@ -75,6 +75,32 @@ export function vendorLine(v: VendorSummary): string {
   return `${v.units}개 중 ${v.no_trace}개 설치 흔적 없음`;
 }
 
+/** A vendor row's 근거 in the warning: choosing it takes every product (M4b audit P-2). */
+export function vendorDetail(v: VendorSummary): string {
+  const installed = v.installed > 0 ? `, 설치됨 ${v.installed}개` : "";
+  return `여러 앱의 데이터가 든 회사 폴더입니다. 안의 앱 데이터 ${v.units}개(설치 흔적 없음 ${v.no_trace}개${installed})가 모두 함께 옮겨집니다. ${ONE_BY_ONE}.`;
+}
+
+/** The strong warning's words for a vendor row whose "설치 흔적 없음" products hold saves. */
+export function vendorSaveText(v: VendorSummary | undefined): string | null {
+  return v && v.save_files > 0 ? `안의 설치 흔적 없는 앱에 세이브로 보이는 파일 ${v.save_files}개` : null;
+}
+
+/** The nearest folder row above `node` with a note, for a "모름" row left inside a noted unit
+ * (M4b audit P-2): that note speaks for it. Rust checks the same note again before quarantine. */
+export function noteAbove(nodes: readonly FlatNode[], node: FlatNode): FlatNode | null {
+  if (node.app_link || node.verdict?.source !== "none") return null;
+  // Rows are indexed by id; a list that is not, or a loop, ends the walk.
+  let p = node.parent_id;
+  for (let steps = 0; p != null && steps < nodes.length; steps++) {
+    const up = nodes[p];
+    if (up?.id !== p) return null;
+    if (up.app_link) return up;
+    p = up.parent_id;
+  }
+  return null;
+}
+
 function stateMark(s: SourceState): string {
   switch (s.kind) {
     case "ok":

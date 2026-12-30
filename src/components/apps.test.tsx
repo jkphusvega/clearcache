@@ -81,7 +81,7 @@ describe("설치 흔적 없는 앱 데이터 section", () => {
   });
 
   it("a vendor folder shows its count, an install folder why it is blocked", () => {
-    const vendor = makeNode({ id: 1, name: "Studio", tree_bytes: 500, verdict: makeVerdict(), blocked: null, app_vendor: { units: 3, no_trace: 1 } });
+    const vendor = makeNode({ id: 1, name: "Studio", tree_bytes: 500, verdict: makeVerdict(), blocked: null, app_vendor: { units: 3, no_trace: 1, installed: 0, save_files: 0 } });
     const install = makeNode({
       id: 2,
       parent_id: 1,
@@ -114,11 +114,22 @@ describe("설치 흔적 없는 앱 데이터 section", () => {
 });
 
 describe("WarningModal for app data", () => {
-  function Harness({ node, kind, onConfirm }: { node: FlatNode; kind: "normal" | "strong"; onConfirm: (d: boolean) => void }) {
+  function Harness({
+    node,
+    nodes = [node],
+    kind,
+    onConfirm,
+  }: {
+    node: FlatNode;
+    nodes?: FlatNode[];
+    kind: "normal" | "strong";
+    onConfirm: (d: boolean) => void;
+  }) {
     const [open, setOpen] = useState(true);
     return open ? (
       <WarningModal
         node={node}
+        nodes={nodes}
         kind={kind}
         rulesFailed={false}
         onCancel={() => setOpen(false)}
@@ -157,6 +168,45 @@ describe("WarningModal for app data", () => {
     await user.click(screen.getByRole("checkbox", { name: /직접 확인했습니다/ }));
     await user.click(select);
     expect(onConfirm).toHaveBeenCalledWith(false);
+  });
+
+  it("a vendor row says what it takes along; its products' saves make it strong (M4b audit P-2)", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    const vendor = makeNode({
+      id: 1,
+      verdict: makeVerdict(),
+      blocked: null,
+      app_vendor: { units: 3, no_trace: 2, installed: 1, save_files: 4 },
+    });
+    render(<Harness node={vendor} kind="strong" onConfirm={onConfirm} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("세이브로 보이는 파일이 있는 앱 데이터입니다");
+    expect(dialog.textContent).toContain("안의 설치 흔적 없는 앱에 세이브로 보이는 파일 4개");
+    expect(dialog.textContent).toContain("안의 앱 데이터 3개(설치 흔적 없음 2개, 설치됨 1개)가 모두 함께 옮겨집니다");
+    expect(dialog.textContent).toContain("PlayerPrefs");
+    const select = screen.getByRole("button", { name: "선택" });
+    expect((select as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: /직접 확인했습니다/ }));
+    await user.click(select);
+    expect(onConfirm).toHaveBeenCalledWith(false);
+    cleanup();
+
+    const plain = { ...vendor, app_vendor: { units: 2, no_trace: 0, installed: 2, save_files: 0 } };
+    render(<Harness node={plain} kind="normal" onConfirm={vi.fn()} />);
+    expect(screen.getByRole("dialog").textContent).toContain("여러 앱의 데이터가 든 회사 폴더입니다");
+    expect(screen.getByRole("dialog").textContent).toContain(SAVE_HINT);
+    expect(screen.queryByText("이번 스캔 동안 다시 묻지 않기")).toBeNull();
+  });
+
+  it("a row inside a noted unit shows that unit's note", () => {
+    const unit = makeNode({ id: 1, path: "C:\\Users\\me\\AppData\\Local\\OldGame", verdict: makeVerdict(), blocked: null, app_link: noTrace(1) });
+    const saved = makeNode({ id: 2, parent_id: 1, path: "C:\\Users\\me\\AppData\\Local\\OldGame\\Saved", verdict: makeVerdict(), blocked: null });
+    const nodes = [makeNode({ id: 0, parent_id: null }), unit, saved];
+    render(<Harness node={saved} nodes={nodes} kind="strong" onConfirm={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("OldGame의 데이터입니다. 설치 흔적 없음: 확인한 설치 목록");
+    expect(dialog.textContent).toContain("세이브로 보이는 파일 1개(예: Saves\\slot1.sav)");
   });
 
   it("an unknown note also asks without 다시 묻지 않기", () => {

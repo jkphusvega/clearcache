@@ -9,18 +9,21 @@
 // opened it however the dialog closes (`Dialog`). Both kinds add that quarantine can be undone
 // from the quarantine (M4 3A).
 // M4b: a row with an app data note shows the note and the save hint, and never offers "다시 묻지
-// 않기" (audit P-2). Save-like files make it the strong kind, naming them.
+// 않기" (audit P-2). Save-like files make it the strong kind, naming them. A vendor row shows what
+// it would take along, a row inside a noted unit shows that unit's note (M4b audit P-2).
 import { useRef, useState } from "react";
 import type { FlatNode } from "../types";
 import { formatBytes, formatDate } from "../lib/format";
 import { reasonLine } from "../lib/grade";
-import { appLinkLine, PLAYER_PREFS_HINT, SAVE_HINT, saveText } from "../lib/apps";
+import { appLinkLine, noteAbove, PLAYER_PREFS_HINT, SAVE_HINT, saveText, vendorDetail, vendorSaveText } from "../lib/apps";
 import { alwaysAsks } from "../lib/selection";
 import { RESTORABLE_LINE } from "../lib/quarantine";
 import { Dialog, PRIMARY, SECONDARY } from "./Dialog";
 
 interface Props {
   node: FlatNode;
+  /** The scan's rows, to find the noted folder a row lies in. */
+  nodes: readonly FlatNode[];
   kind: "normal" | "strong";
   rulesFailed: boolean;
   onCancel: () => void;
@@ -28,15 +31,17 @@ interface Props {
   onConfirm: (dontAsk: boolean) => void;
 }
 
-export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: Props) {
+export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfirm }: Props) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [dontAsk, setDontAsk] = useState(false);
 
   const v = node.verdict;
   const repo = node.repo_inside;
-  const link = node.app_link;
-  const saves = saveText(link);
+  const above = noteAbove(nodes, node);
+  const link = node.app_link ?? above?.app_link;
+  const vendor = node.app_vendor;
+  const saves = saveText(link) ?? vendorSaveText(vendor);
   const title =
     repo != null
       ? "안에 git 저장소가 있는 폴더입니다"
@@ -44,9 +49,22 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
         ? "세이브로 보이는 파일이 있는 앱 데이터입니다"
         : link?.state === "no_trace"
           ? "설치 흔적을 찾지 못한 앱 데이터입니다"
-          : kind === "strong" || v?.grade === "user_data"
-            ? "사용자 데이터로 판정된 폴더입니다"
-            : "ClearCache가 판단하지 못한 폴더입니다";
+          : vendor
+            ? "여러 앱의 데이터가 든 회사 폴더입니다"
+            : kind === "strong" || v?.grade === "user_data"
+              ? "사용자 데이터로 판정된 폴더입니다"
+              : "ClearCache가 판단하지 못한 폴더입니다";
+  const aboveName = above?.path.split("\\").pop();
+  const reason = node.app_link
+    ? appLinkLine(node.app_link)
+    : above?.app_link
+      ? `${aboveName}의 데이터입니다. ${appLinkLine(above.app_link)}`
+      : vendor
+        ? vendorDetail(vendor)
+        : v
+          ? reasonLine(v, rulesFailed)
+          : "—";
+  const noTrace = link?.state === "no_trace" || (vendor?.no_trace ?? 0) > 0;
   const banner =
     kind !== "strong"
       ? undefined
@@ -75,10 +93,10 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
         <dt className="text-fg-muted">마지막 수정일</dt>
         <dd className="tabular-nums text-fg-body">{formatDate(node.last_modified)}</dd>
         <dt className="text-fg-muted">근거</dt>
-        <dd className="text-fg-body">{link ? appLinkLine(link) : v ? reasonLine(v, rulesFailed) : "—"}</dd>
+        <dd className="text-fg-body">{reason}</dd>
       </dl>
-      {link && saves == null && <p className="mt-3 text-xs text-fg-secondary">{SAVE_HINT}</p>}
-      {link?.state === "no_trace" && <p className="mt-2 text-xs text-fg-secondary">{PLAYER_PREFS_HINT}</p>}
+      {(link || vendor) && saves == null && <p className="mt-3 text-xs text-fg-secondary">{SAVE_HINT}</p>}
+      {noTrace && <p className="mt-2 text-xs text-fg-secondary">{PLAYER_PREFS_HINT}</p>}
       <p className="mt-3 text-xs text-fg-secondary">
         고르기만 해서는 아무것도 옮겨지지 않습니다. {RESTORABLE_LINE}
       </p>
@@ -87,7 +105,7 @@ export function WarningModal({ node, kind, rulesFailed, onCancel, onConfirm }: P
           <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />이 폴더 안의 파일을 직접
           확인했습니다
         </label>
-      ) : alwaysAsks(node) ? null : (
+      ) : alwaysAsks(node, nodes) ? null : (
         <label className="mt-3 flex items-center gap-2 text-xs text-fg-body">
           <input type="checkbox" checked={dontAsk} onChange={(e) => setDontAsk(e.target.checked)} />
           이번 스캔 동안 다시 묻지 않기

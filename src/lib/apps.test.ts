@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { AppLink, AppsSummary } from "../types";
-import { appLinkChip, appLinkLine, appsLine, appsTooltip, coreGapLine, noTraceRows, saveText, vendorLine } from "./apps";
+import {
+  appLinkChip,
+  appLinkLine,
+  appsLine,
+  appsTooltip,
+  coreGapLine,
+  noteAbove,
+  noTraceRows,
+  saveText,
+  vendorDetail,
+  vendorLine,
+  vendorSaveText,
+} from "./apps";
 import { blockedText } from "./grade";
 import { alwaysAsks, warningFor } from "./selection";
 import { makeNode, makeVerdict } from "./testNodes";
@@ -49,7 +61,7 @@ describe("app data notes (M4b L6)", () => {
       expect(appLinkLine(link)).not.toMatch(/안 쓰는|사용하지 않는/);
     }
     expect(appLinkChip(noTrace())).toBe("설치 흔적 없음");
-    expect(vendorLine({ units: 3, no_trace: 1 })).toBe("3개 중 1개 설치 흔적 없음");
+    expect(vendorLine({ units: 3, no_trace: 1, installed: 0, save_files: 0 })).toBe("3개 중 1개 설치 흔적 없음");
   });
 
   it("the line above the table names every core list; a gap becomes the warning", () => {
@@ -99,6 +111,39 @@ describe("app data notes (M4b L6)", () => {
       "설치된 앱 Discord의 설치 폴더입니다. 설정 > 앱 > 설치된 앱에서 제거하세요",
     );
     expect(blockedText({ kind: "contains_installed_app" })).toBe("안에 설치된 앱의 설치 폴더가 있습니다");
+  });
+});
+
+describe("vendor rows and rows inside a noted unit (M4b audit P-2)", () => {
+  const vendor = (save_files: number) =>
+    makeNode({ id: 1, verdict: makeVerdict(), blocked: null, app_vendor: { units: 2, no_trace: 2, installed: 0, save_files } });
+
+  it("a vendor row asks every time, strongly when its no-trace products hold saves", () => {
+    expect(warningFor(vendor(1))).toBe("strong");
+    expect(warningFor(vendor(0))).toBe("normal");
+    expect(alwaysAsks(vendor(0))).toBe(true);
+  });
+
+  it("a plain row inside a noted unit follows the unit's note; a rule row does not", () => {
+    const unit = makeNode({ id: 1, verdict: makeVerdict(), blocked: null, app_link: noTrace({ save_files: 2 }) });
+    const mid = makeNode({ id: 2, parent_id: 1, verdict: makeVerdict(), blocked: null });
+    const deep = makeNode({ id: 3, parent_id: 2, verdict: makeVerdict(), blocked: null });
+    const cache = makeNode({ id: 4, parent_id: 1, verdict: makeVerdict({ grade: "safe", source: "rule" }), blocked: null });
+    const nodes = [makeNode({ id: 0, parent_id: null }), unit, mid, deep, cache];
+    expect(noteAbove(nodes, deep)).toBe(unit);
+    expect(warningFor(deep, nodes)).toBe("strong");
+    expect(alwaysAsks(deep, nodes)).toBe(true);
+    expect(noteAbove(nodes, cache)).toBeNull();
+    expect(alwaysAsks(cache, nodes)).toBe(false);
+    expect(noteAbove(nodes, unit)).toBeNull();
+    // Without the rows the screen has no context: the row alone decides.
+    expect(warningFor(deep)).toBe("normal");
+  });
+
+  it("the vendor line names the installed products it would take", () => {
+    expect(vendorDetail({ units: 3, no_trace: 1, installed: 2, save_files: 0 })).toContain("(설치 흔적 없음 1개, 설치됨 2개)");
+    expect(vendorDetail({ units: 1, no_trace: 1, installed: 0, save_files: 0 })).toContain("(설치 흔적 없음 1개)");
+    expect(vendorSaveText({ units: 1, no_trace: 1, installed: 0, save_files: 0 })).toBeNull();
   });
 });
 

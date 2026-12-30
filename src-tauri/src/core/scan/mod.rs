@@ -11,7 +11,7 @@ pub mod walk;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::core::accounting::{self, AccountingUpdate, FileOpener, OnUnreadable, Scope, ScopeNode};
@@ -421,7 +421,10 @@ pub fn walk_phase(
 ) -> Option<(ScanResult, AccountingPlan)> {
     progress.begin_phase(Phase::Walk);
     let started = Instant::now();
-    let inventory_job = cfg.apps.as_ref().map(|a| start_inventory(a, started));
+    let inventory_job = cfg
+        .apps
+        .as_ref()
+        .map(|a| inventory::spawn(a.env.clone(), a.data.clone(), started + a.wait));
     let protect = cfg.rules.as_ref().map(|_| {
         cfg.protect
             .clone()
@@ -439,10 +442,7 @@ pub fn walk_phase(
     let out = pool().install(|| walk::walk(&cfg.root, &cfg.root_display, &wcfg, progress))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
     // The walk usually outlasts the inventory; if not, wait for it up to its deadline.
-    let inventory: Option<AppInventory> = inventory_job.map(|(rx, deadline)| {
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_else(|_| inventory::timed_out())
-    });
+    let inventory: Option<AppInventory> = inventory_job.map(inventory::Pending::wait);
     // Roots found by their markers join the detection, so flattening, accounting and selection
     // treat them like registered ones. Callers take the detection from the summary from here on.
     let mut merged = sync.clone();
@@ -530,19 +530,6 @@ pub fn walk_phase(
 }
 
 /// Collects the installed apps on a thread of its own until `wait` after `started`.
-fn start_inventory(a: &AppsConfig, started: Instant) -> (mpsc::Receiver<AppInventory>, Instant) {
-    let deadline = started + a.wait;
-    let (tx, rx) = mpsc::channel();
-    let (env, data) = (a.env.clone(), a.data.clone());
-    // A thread that cannot start drops `tx`: the wait ends at once, as timed out.
-    let _ = std::thread::Builder::new()
-        .name("app-inventory".into())
-        .spawn(move || {
-            let _ = tx.send(inventory::collect(env.as_ref(), &data, deadline));
-        });
-    (rx, deadline)
-}
-
 fn apps_summary(inv: &AppInventory, nodes: &[FlatNode]) -> AppsSummary {
     let no_trace: Vec<&FlatNode> = nodes
         .iter()

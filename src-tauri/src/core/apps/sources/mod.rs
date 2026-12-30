@@ -10,7 +10,66 @@ pub mod shortcuts;
 pub mod steam;
 pub mod uninstall;
 
+use std::path::Path;
+
+use super::env::AppEnv;
 use super::{AppSource, SourceState};
+
+/// Top folders of one install folder checked for a `Binaries` folder.
+const MAX_TOP_DIRS: usize = 16;
+
+/// The names a game's install folder gives (M4b audit P-3): the programs at its top
+/// (`FactoryGame.exe`) and the folders that hold a `Binaries` folder, an Unreal project whose
+/// name the data folder in `%LOCALAPPDATA%` uses (`Pal`, `FSD`). A launcher's list says neither.
+/// A folder that is not there adds nothing; one that cannot be read makes the source partial,
+/// since that game's names are then missing.
+pub fn add_install_names(env: &dyn AppEnv, out: &mut SourceOut) {
+    let mut misses = Misses::default();
+    for e in &mut out.entries {
+        for dir in e.dirs.clone() {
+            let dir = Path::new(&dir);
+            let items = match env.list_dir(dir) {
+                Ok(Some(i)) => i,
+                Ok(None) => continue,
+                Err(err) => {
+                    misses.add(format!("{}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            let add = |list: &mut Vec<String>, name: String| {
+                if !list.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+                    list.push(name);
+                }
+            };
+            for item in items.iter().filter(|i| !i.is_dir) {
+                if let Some(x) = exe_base(&item.name) {
+                    add(&mut e.exe_names, x);
+                }
+            }
+            let tops = items
+                .iter()
+                .filter(|i| i.is_dir && !i.name.eq_ignore_ascii_case("Engine"))
+                .take(MAX_TOP_DIRS);
+            for item in tops {
+                match env.list_dir(&dir.join(&item.name)) {
+                    Ok(Some(sub)) => {
+                        if sub
+                            .iter()
+                            .any(|s| s.is_dir && s.name.eq_ignore_ascii_case("Binaries"))
+                        {
+                            add(&mut e.tokens, item.name.clone());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => misses.add(format!("{}: {err}", dir.join(&item.name).display())),
+                }
+            }
+        }
+    }
+    if out.state == SourceState::Ok {
+        out.state = misses.state();
+    }
+}
 
 /// An app as a source read it, before its install locations are resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]

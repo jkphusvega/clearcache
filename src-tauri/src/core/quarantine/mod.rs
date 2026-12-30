@@ -52,6 +52,7 @@ use crate::core::protect::{
 use crate::core::rules::pattern::{is_install_root, RuleMatcher};
 use crate::core::rules::{
     judge, personal_folder, Action as RuleAction, Depth, Facts, Fixed, Grade, TargetMode, Verdict,
+    VerdictSource,
 };
 use crate::core::scan::attrs::{self, EntryKind};
 use crate::core::scan::tree::{Blocked, NoTarget, NodeKind};
@@ -116,12 +117,13 @@ pub struct AppsNow {
     pub data: Arc<AppsData>,
 }
 
-/// The real inventory, read until `scan::APP_WAIT` from now.
+/// The real inventory, waited for until `scan::APP_WAIT` from now: what has not come by then
+/// is "시간 초과", which refuses the "설치 흔적 없음" rows only (M4b audit P-6).
 fn apps_now() -> Option<AppsNow> {
     let data = scan::builtin_apps()?;
     let deadline = std::time::Instant::now() + scan::APP_WAIT;
     Some(AppsNow {
-        inventory: inventory::collect(&Win32AppEnv, &data, deadline),
+        inventory: inventory::spawn(Arc::new(Win32AppEnv), data.clone(), deadline).wait(),
         data,
     })
 }
@@ -369,11 +371,14 @@ pub fn quarantine(
         .with_result(req.generation, |r| plans(r, &claimed))
         .ok_or(Refused::Selection(ClaimError::StaleGeneration))?;
     // 6. Leftover app data (M4b L7): the installed apps read again, once per request, and only
-    //    when a row has a note or holds rows that do.
-    if plans.iter().any(|p| !p.apps.is_empty()) {
+    //    when a row has a note, holds or lies in rows that do, or is a vendor folder.
+    if plans
+        .iter()
+        .any(|p| !p.apps.is_empty() || p.app_path.is_some())
+    {
         let now = (env.apps)();
         for p in &mut plans {
-            p.app_refusal = app_refusal(&p.apps, now.as_ref());
+            p.app_refusal = app_refusal(&p.apps, p.app_path.as_deref(), now.as_ref());
         }
     }
 
@@ -453,8 +458,11 @@ struct RowPlan {
     repo_inside: bool,
     exclusive: Option<u64>,
     scan_root: PathBuf,
-    /// The app data notes on this row and on rows inside it (M4b).
+    /// The app data notes on this row, on rows inside it, and on the folder it lies in (M4b).
     apps: Vec<AppNote>,
+    /// The row's own folder, checked for an install location new since the scan: set for "모름"
+    /// rows with a note or a vendor summary (M4b audit P-1).
+    app_path: Option<PathBuf>,
     /// Why the row is refused after the installed apps were read again.
     app_refusal: Option<String>,
 }
@@ -464,11 +472,28 @@ struct AppNote {
     path: PathBuf,
     name: String,
     picked: AppLink,
-    /// A row inside the selected one, not the row itself.
-    inside: bool,
+    place: NotePlace,
 }
 
-/// The notes on row `n` and on the folder rows inside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotePlace {
+    /// The selected row's own note.
+    Here,
+    /// A row inside the selected one.
+    Inside,
+    /// The folder the selected row lies in: a row left inside a noted unit (M4b audit P-2).
+    Above,
+}
+
+/// Whether a scan row is "모름" by no rule: the rows M4b notes.
+fn plain(n: &scan::FlatNode) -> bool {
+    n.verdict
+        .as_ref()
+        .is_some_and(|v| v.source == VerdictSource::None)
+}
+
+/// The notes on row `n`, on the folder rows inside it and, for a "모름" row, on the folder row
+/// it lies in.
 fn app_notes(r: &ScanResult, n: &scan::FlatNode) -> Vec<AppNote> {
     if n.kind != NodeKind::Folder || n.path.is_empty() {
         return Vec::new();
@@ -477,24 +502,63 @@ fn app_notes(r: &ScanResult, n: &scan::FlatNode) -> Vec<AppNote> {
     r.nodes
         .iter()
         .filter(|m| m.app_link.is_some() && m.kind == NodeKind::Folder)
-        .filter(|m| paths::is_within(Path::new(&m.path), here))
         .filter_map(|m| {
+            let there = Path::new(&m.path);
+            let place = if m.id == n.id {
+                NotePlace::Here
+            } else if paths::is_within(there, here) {
+                NotePlace::Inside
+            } else if plain(n) && paths::is_within(here, there) {
+                NotePlace::Above
+            } else {
+                return None;
+            };
             let picked = m.app_link.clone()?;
-            let path = PathBuf::from(&m.path);
             Some(AppNote {
-                name: path
+                name: there
                     .file_name()
                     .map_or_else(|| m.name.clone(), |f| f.to_string_lossy().into_owned()),
-                path,
+                path: there.to_path_buf(),
                 picked,
-                inside: m.id != n.id,
+                place,
             })
         })
         .collect()
 }
 
-/// `link::recheck` for every note of a row, against the apps read now (`None`: not read).
-fn app_refusal(notes: &[AppNote], now: Option<&AppsNow>) -> Option<String> {
+/// For the log of a moved row that had app data notes (plan "격리 직전 재검사"): the states the
+/// user saw and that the check passed. States only, never app names.
+fn app_detail(plan: &RowPlan) -> Option<String> {
+    let mut states: Vec<&str> = Vec::new();
+    for note in &plan.apps {
+        let s = match note.picked {
+            AppLink::Installed { .. } => "설치됨",
+            AppLink::InstallDir { .. } => "설치 폴더",
+            AppLink::NoTrace { .. } => "설치 흔적 없음",
+            AppLink::Unknown { .. } => "판단 못함",
+        };
+        if !states.contains(&s) {
+            states.push(s);
+        }
+    }
+    (!states.is_empty() || plan.app_path.is_some())
+        .then(|| format!("앱 데이터 재검사 통과({})", states.join("·")))
+}
+
+/// `link::recheck` for every note of a row, and an install location at, inside or around the
+/// row's own folder, against the apps read now (`None`: not read).
+fn app_refusal(notes: &[AppNote], own: Option<&Path>, now: Option<&AppsNow>) -> Option<String> {
+    if let (Some(own), Some(a)) = (own, now) {
+        let Some(canon) = CanonPath::new(own) else {
+            return Some("경로를 확인하지 못함".into());
+        };
+        if let Some(e) = link::install_dir_at(&canon, &a.inventory) {
+            return Some(format!(
+                "스캔 뒤 설치된 앱의 설치 폴더로 확인됨: {}",
+                e.name
+            ));
+        }
+    }
     let gap = now.is_none_or(|a| a.inventory.core_gap().is_some());
     notes.iter().find_map(|note| {
         let why = match (now, CanonPath::new(&note.path)) {
@@ -507,10 +571,10 @@ fn app_refusal(notes: &[AppNote], now: Option<&AppsNow>) -> Option<String> {
             }
         }
         .err()?;
-        Some(if note.inside {
-            format!("안의 {}: {why}", note.name)
-        } else {
-            why
+        Some(match note.place {
+            NotePlace::Here => why,
+            NotePlace::Inside => format!("안의 {}: {why}", note.name),
+            NotePlace::Above => format!("{}: {why}", note.name),
         })
     })
 }
@@ -537,6 +601,10 @@ fn plans(r: &ScanResult, rows: &[(u32, Option<u64>)]) -> Vec<RowPlan> {
                 exclusive: *exclusive,
                 scan_root: scan_root.clone(),
                 apps: app_notes(r, n),
+                app_path: (n.kind == NodeKind::Folder
+                    && plain(n)
+                    && (n.app_link.is_some() || n.app_vendor.is_some()))
+                .then(|| PathBuf::from(&n.path)),
                 app_refusal: None,
             })
         })
@@ -904,7 +972,10 @@ impl Job<'_> {
             size_bytes: Some(bytes),
             outcome: Outcome::Ok,
             error: None,
-            detail: Some(format!("#{entry_id}")),
+            detail: Some(match app_detail(plan) {
+                Some(apps) => format!("#{entry_id}, {apps}"),
+                None => format!("#{entry_id}"),
+            }),
         }) {
             self.stop(err);
         }

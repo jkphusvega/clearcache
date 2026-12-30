@@ -186,8 +186,9 @@ function App() {
   const press = (node: FlatNode) => {
     const checked = isChecked(sel.rows.get(node.id)?.state);
     if (!checked) {
-      const w = warningFor(node);
-      if (w === "strong" || (w === "normal" && (!skipNormal || alwaysAsks(node)))) {
+      const nodes = result?.nodes ?? [];
+      const w = warningFor(node, nodes);
+      if (w === "strong" || (w === "normal" && (!skipNormal || alwaysAsks(node, nodes)))) {
         setModal({ node, kind: w });
         return;
       }
@@ -512,6 +513,7 @@ function App() {
       {modal && result && (
         <WarningModal
           node={modal.node}
+          nodes={result.nodes}
           kind={modal.kind}
           rulesFailed={result.summary.rules_failed != null}
           onCancel={() => setModal(null)}

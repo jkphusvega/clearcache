@@ -2,6 +2,7 @@
 //! location resolved and filtered in one place (R2-15 extended, 조심할 점 4).
 
 use std::path::Path;
+use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use super::data::AppsData;
@@ -84,7 +85,14 @@ pub fn collect(env: &dyn AppEnv, data: &AppsData, deadline: Instant) -> AppInven
         let out = if Instant::now() >= deadline {
             SourceOut::failed(TIMED_OUT)
         } else {
-            run(env)
+            let mut out = run(env);
+            if matches!(
+                source,
+                AppSource::Steam | AppSource::Epic | AppSource::Gog | AppSource::Ubisoft
+            ) {
+                sources::add_install_names(env, &mut out);
+            }
+            out
         };
         inv.sources.push(SourceStatus {
             source,
@@ -94,11 +102,38 @@ pub fn collect(env: &dyn AppEnv, data: &AppsData, deadline: Instant) -> AppInven
         inv.dropped_paths += out.dropped;
         raw.extend(out.entries);
     }
-    if Instant::now() < deadline {
-        inv.unsupported_launchers = sources::extra::unsupported_launchers(env, data);
-    }
+    // A few folder checks: always, so a deadline met in the auxiliary sources cannot drop the
+    // "확인하지 못한 런처" line from a "설치 흔적 없음" note (M4b audit P-5).
+    inv.unsupported_launchers = sources::extra::unsupported_launchers(env, data);
     resolve_all(env, raw, &mut inv);
     inv
+}
+
+/// A collection running on its own thread: `wait` gives it, or `timed_out` at `deadline`.
+pub struct Pending {
+    rx: mpsc::Receiver<AppInventory>,
+    deadline: Instant,
+}
+
+/// Starts `collect` on its own thread, so a source that hangs (a library on a network drive)
+/// holds no one past `deadline` (eng review A1, M4b audit P-6).
+pub fn spawn(env: Arc<dyn AppEnv>, data: Arc<AppsData>, deadline: Instant) -> Pending {
+    let (tx, rx) = mpsc::channel();
+    // A thread that cannot start drops `tx`: the wait ends at once, as timed out.
+    let _ = std::thread::Builder::new()
+        .name("app-inventory".into())
+        .spawn(move || {
+            let _ = tx.send(collect(env.as_ref(), &data, deadline));
+        });
+    Pending { rx, deadline }
+}
+
+impl Pending {
+    pub fn wait(self) -> AppInventory {
+        self.rx
+            .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| timed_out())
+    }
 }
 
 /// The inventory when the wait ran out before it was ready (eng review A1): every source
@@ -341,5 +376,213 @@ mod tests {
                 .count(),
             inv.dropped_paths
         );
+    }
+}
+
+/// The M4b audit's findings P-3, P-5, P-6, turned around.
+#[cfg(test)]
+mod m4b_audit {
+    use super::*;
+    use crate::core::apps::data;
+    use crate::core::apps::env::fake::FakeAppEnv;
+    use crate::core::apps::env::{DirItem, Hive, RegValue, RegView};
+    use crate::core::apps::link::{self, AppLink, Candidate, Rules, DAY};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    const NOW: u64 = 133_800_000_000_000_000;
+
+    fn machine() -> FakeAppEnv {
+        let mut env = FakeAppEnv::new();
+        for (f, p) in [
+            (AppFolder::LocalAppData, r"C:\Users\me\AppData\Local"),
+            (AppFolder::LocalAppDataLow, r"C:\Users\me\AppData\LocalLow"),
+            (AppFolder::RoamingAppData, r"C:\Users\me\AppData\Roaming"),
+            (AppFolder::Profile, r"C:\Users\me"),
+            (AppFolder::ProgramData, r"C:\ProgramData"),
+        ] {
+            env.folders.insert(f, PathBuf::from(p));
+        }
+        for (n, p) in [
+            ("ProgramFiles", r"C:\Program Files"),
+            ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            ("SystemRoot", r"C:\Windows"),
+            ("ProgramData", r"C:\ProgramData"),
+        ] {
+            env.vars.insert(n.into(), PathBuf::from(p));
+        }
+        env
+    }
+
+    /// The note of an old folder with nothing inside under `%LOCALAPPDATA%`.
+    fn note(inv: &AppInventory, name: &str) -> AppLink {
+        let d = data::builtin().data.unwrap();
+        let path = format!(r"C:\Users\me\AppData\Local\{name}");
+        let p = CanonPath::new(Path::new(&path)).unwrap();
+        link::annotate(
+            &Candidate {
+                path: &p,
+                name,
+                vendor: None,
+                latest: NOW - 200 * DAY,
+                unreadable: false,
+                exe_files: 0,
+                save_files: 0,
+                save_example: None,
+                excluded: false,
+            },
+            inv,
+            &Rules {
+                data: &d,
+                idle_days: 90,
+                now: NOW,
+            },
+        )
+        .unwrap()
+    }
+
+    fn steam_game(env: &mut FakeAppEnv, id: u32, name: &str) {
+        env.value(
+            Hive::CurrentUser,
+            RegView::Bits64,
+            r"Software\Valve\Steam",
+            "SteamPath",
+            RegValue::Sz("D:/Steam".into()),
+        );
+        env.file(
+            format!(r"D:\Steam\steamapps\appmanifest_{id}.acf"),
+            format!(r#""AppState" {{ "name" "{name}" "installdir" "{name}" }}"#).into_bytes(),
+        );
+    }
+
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    /// P-3: an Unreal game's data folder is named after its project: the program at the top of
+    /// its install folder, or the folder there holding `Binaries`.
+    #[test]
+    fn m4b_audit_p3_unreal_project_names_from_the_install_folder() {
+        let mut env = machine();
+        steam_game(&mut env, 1, "Satisfactory");
+        env.file(
+            r"D:\Steam\steamapps\common\Satisfactory\FactoryGame.exe",
+            Vec::new(),
+        );
+        env.dir(r"D:\Steam\steamapps\common\Satisfactory\FactoryGame\Binaries\Win64");
+        env.dir(r"D:\Steam\steamapps\common\Satisfactory\Engine\Binaries");
+        steam_game(&mut env, 2, "Palworld");
+        env.file(
+            r"D:\Steam\steamapps\common\Palworld\Palworld.exe",
+            Vec::new(),
+        );
+        env.dir(r"D:\Steam\steamapps\common\Palworld\Pal\Binaries\Win64");
+        env.dir(r"D:\Steam\steamapps\common\Palworld\Docs");
+        let d = data::builtin().data.unwrap();
+        let inv = collect(&env, &d, far());
+        assert_eq!(inv.core_gap(), None);
+        let pal = inv.entries.iter().find(|e| e.name == "Palworld").unwrap();
+        assert_eq!(pal.tokens, ["Palworld", "Pal"], "not Docs, not Engine");
+        for (folder, game) in [("FactoryGame", "Satisfactory"), ("Pal", "Palworld")] {
+            assert!(
+                matches!(&note(&inv, folder), AppLink::Installed { name, via: AppSource::Steam, .. } if name == game),
+                "{folder}"
+            );
+        }
+        // An unrelated old folder is still "설치 흔적 없음".
+        assert!(matches!(note(&inv, "OldThing"), AppLink::NoTrace { .. }));
+
+        // An install folder that cannot be read: that game's names are missing.
+        env.fail_dir(r"D:\Steam\steamapps\common\Palworld", "접근 거부");
+        let inv = collect(&env, &d, far());
+        assert!(inv.core_gap().is_some_and(|g| g.starts_with("Steam:")));
+    }
+
+    /// An `AppEnv` that is slow in one place.
+    struct Slow {
+        inner: FakeAppEnv,
+        uninstall: Duration,
+        processes: Duration,
+    }
+
+    impl AppEnv for Slow {
+        fn reg_subkeys(&self, h: Hive, v: RegView, p: &str) -> Result<Option<Vec<String>>, String> {
+            if p.ends_with(r"CurrentVersion\Uninstall") && h == Hive::LocalMachine {
+                std::thread::sleep(self.uninstall);
+            }
+            self.inner.reg_subkeys(h, v, p)
+        }
+        fn reg_values(
+            &self,
+            h: Hive,
+            v: RegView,
+            p: &str,
+        ) -> Result<Option<Vec<(String, RegValue)>>, String> {
+            self.inner.reg_values(h, v, p)
+        }
+        fn reg_mui(&self, h: Hive, v: RegView, p: &str, n: &str) -> Option<String> {
+            self.inner.reg_mui(h, v, p, n)
+        }
+        fn read_file(&self, p: &Path, m: u64) -> Result<Option<Vec<u8>>, String> {
+            self.inner.read_file(p, m)
+        }
+        fn list_dir(&self, p: &Path) -> Result<Option<Vec<DirItem>>, String> {
+            self.inner.list_dir(p)
+        }
+        fn folder(&self, f: AppFolder) -> Option<PathBuf> {
+            self.inner.folder(f)
+        }
+        fn var(&self, n: &str) -> Option<PathBuf> {
+            self.inner.var(n)
+        }
+        fn resolve(&self, p: &Path) -> Option<CanonPath> {
+            self.inner.resolve(p)
+        }
+        fn processes(&self) -> Result<Vec<PathBuf>, String> {
+            std::thread::sleep(self.processes);
+            self.inner.processes()
+        }
+        fn shortcut_target(&self, l: &Path) -> Result<Option<PathBuf>, String> {
+            self.inner.shortcut_target(l)
+        }
+    }
+
+    /// P-5: the deadline passing in the auxiliary sources keeps the unsupported launchers.
+    #[test]
+    fn m4b_audit_p5_launchers_survive_the_deadline() {
+        let mut inner = machine();
+        inner.dir(r"C:\ProgramData\Battle.net");
+        let slow = Slow {
+            inner,
+            uninstall: Duration::ZERO,
+            processes: Duration::from_millis(300),
+        };
+        let d = data::builtin().data.unwrap();
+        let inv = collect(&slow, &d, Instant::now() + Duration::from_millis(150));
+        assert_eq!(inv.core_gap(), None);
+        assert_eq!(inv.unsupported_launchers, ["Battle.net"]);
+        assert!(
+            matches!(note(&inv, "OldGame"), AppLink::NoTrace { unsupported_launchers, .. }
+                if unsupported_launchers == ["Battle.net"])
+        );
+    }
+
+    /// P-6: waiting for a collection ends at its deadline, a source still running or not.
+    #[test]
+    fn m4b_audit_p6_wait_ends_at_the_deadline() {
+        let slow = Slow {
+            inner: machine(),
+            uninstall: Duration::from_millis(1500),
+            processes: Duration::ZERO,
+        };
+        let d = data::builtin().data.unwrap();
+        let start = Instant::now();
+        let inv = spawn(Arc::new(slow), d, start + Duration::from_millis(100)).wait();
+        assert!(
+            start.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(inv.core_gap().as_deref(), Some("레지스트리: 시간 초과"));
     }
 }

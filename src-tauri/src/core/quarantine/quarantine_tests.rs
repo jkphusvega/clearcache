@@ -1375,3 +1375,318 @@ mod m4b_l7 {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "once per request");
     }
 }
+
+/// The M4b audit's findings, turned around (docs/audits/2026-12-30-m4b.md).
+mod m4b_audit {
+    use super::*;
+    use crate::core::apps::env::fake::FakeAppEnv;
+    use crate::core::apps::env::{Hive, RegValue, RegView};
+    use crate::core::apps::inventory;
+    use crate::core::apps::link::VendorSummary;
+    use crate::core::rules::Category;
+    use crate::core::scan::tests_apps::env_in;
+    use crate::core::scan::{builtin_apps, AppsConfig, GIB};
+    use crate::core::testzone::sparse_file;
+
+    const MIB: u64 = 1 << 20;
+    const NEXON: &str = r"AppData\Local\Nexon";
+    const LAUNCHER: &str = r"AppData\Local\Nexon\Launcher";
+    const OLD_GAME: &str = r"AppData\Local\Nexon\OldGame";
+    const STUDIO: &str = r"AppData\LocalLow\Studio";
+
+    fn installed(env: &mut FakeAppEnv, key: &str, name: &str, location: &Path) {
+        let k = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+        let lm = Hive::LocalMachine;
+        env.value(
+            lm,
+            RegView::Bits64,
+            &k,
+            "DisplayName",
+            RegValue::Sz(name.into()),
+        );
+        let loc = RegValue::Sz(location.to_string_lossy().into_owned());
+        env.value(lm, RegView::Bits64, &k, "InstallLocation", loc);
+    }
+
+    fn now_from(env: FakeAppEnv) -> Box<dyn Fn() -> Option<AppsNow> + Send + Sync> {
+        Box::new(move || {
+            let data = builtin_apps()?;
+            let far = std::time::Instant::now() + Duration::from_secs(60);
+            Some(AppsNow {
+                inventory: inventory::collect(&env, &data, far),
+                data,
+            })
+        })
+    }
+
+    /// Scans `home` with `threshold`, the default `min_bytes`, idle 0 days, and `make_env` as
+    /// the inventory both at the scan and right before quarantine.
+    fn scan_with(
+        build: impl FnOnce(&Path),
+        make_env: impl Fn(&Path) -> FakeAppEnv,
+        threshold: u64,
+    ) -> Fx {
+        let dir = fixture();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        build(&home);
+        let mut c = crate::core::scan::tests::t5::rules_cfg(&home, &home, threshold);
+        let mut apps =
+            AppsConfig::new(&home, builtin_apps().unwrap(), Arc::new(make_env(&home))).unwrap();
+        apps.idle_days = 0;
+        c.apps = Some(apps);
+        let sync = SyncRootDetection::with_roots(Vec::new());
+        let session = Arc::new(ScanSession::default());
+        let guard = session.try_begin(None).unwrap();
+        let gen = guard.generation;
+        let (r, _) = walk_phase(&c, &sync, &Progress::default()).unwrap();
+        assert!(session.set_result(gen, r.clone()));
+        drop(guard);
+        selection::start(
+            &session,
+            gen,
+            StartOptions {
+                opener: Arc::new(Win32Opener),
+                sync,
+                max_depth: 512,
+                auto_check: false,
+                paused: false,
+            },
+        );
+        let mut env = test_env(dir.path(), &home, c.rules.clone(), Vec::new());
+        env.apps = now_from(make_env(&home));
+        Fx {
+            session,
+            gen,
+            result: r,
+            home,
+            env,
+            dir,
+        }
+    }
+
+    fn row<'a>(fx: &'a Fx, rel: &str) -> &'a scan::FlatNode {
+        &fx.result.nodes[fx.id(rel) as usize]
+    }
+
+    fn nexon_world(home: &Path) {
+        sparse_file(&home.join(OLD_GAME).join("data.bin"), 150 * MIB);
+        write_file(&home.join(LAUNCHER).join("launcher.exe"), 100);
+    }
+
+    /// The row cannot be chosen, so nothing can move it.
+    fn refused_as(fx: &Fx, rel: &str, blocked: Blocked) {
+        let t = fx.result.targets(fx.id(rel));
+        assert!(
+            matches!(&t, Err(NoTarget::Blocked(b)) if *b == blocked),
+            "{t:?}"
+        );
+    }
+
+    /// P-1: a small install folder is no unit, yet it blocks the vendor row above it.
+    #[test]
+    fn m4b_audit_p1_small_install_folder_blocks_its_vendor() {
+        let fx = scan_with(
+            nexon_world,
+            |home| {
+                let mut env = env_in(home);
+                installed(&mut env, "NL", "Nexon Launcher", &home.join(LAUNCHER));
+                env
+            },
+            GIB,
+        );
+        let n = row(&fx, NEXON);
+        assert_eq!(n.blocked, Some(Blocked::ContainsInstalledApp));
+        assert!(n.app_vendor.is_some(), "the vendor still sums its products");
+        refused_as(&fx, NEXON, Blocked::ContainsInstalledApp);
+        assert!(fx.path(LAUNCHER).join("launcher.exe").exists());
+        assert!(fx.path(OLD_GAME).join("data.bin").exists());
+    }
+
+    /// P-1: the vendor folder itself an install location, no product reaching `min_bytes`.
+    #[test]
+    fn m4b_audit_p1_vendor_folder_itself_installed_is_blocked() {
+        let fx = scan_with(
+            |home| {
+                sparse_file(&home.join(NEXON).join(r"A\data.bin"), 50 * MIB);
+                sparse_file(&home.join(NEXON).join(r"B\data.bin"), 50 * MIB);
+            },
+            |home| {
+                let mut env = env_in(home);
+                installed(&mut env, "NX", "Nexon Client", &home.join(NEXON));
+                env
+            },
+            1,
+        );
+        let blocked = Blocked::InstalledApp {
+            name: "Nexon Client".into(),
+        };
+        assert_eq!(row(&fx, NEXON).blocked, Some(blocked.clone()));
+        assert_eq!(
+            row(&fx, r"AppData\Local").blocked,
+            Some(Blocked::ContainsInstalledApp)
+        );
+        refused_as(&fx, NEXON, blocked);
+    }
+
+    /// P-1: an install folder a rule judged keeps its verdict but is blocked, and so is every
+    /// row above it.
+    #[test]
+    fn m4b_audit_p1_rule_judged_install_folder_is_blocked() {
+        let fx = scan_with(
+            |home| write_file(&home.join(NPM).join("a.bin"), 100),
+            |home| {
+                let mut env = env_in(home);
+                installed(&mut env, "NPMX", "Odd Installer", &home.join(NPM));
+                env
+            },
+            1,
+        );
+        let n = row(&fx, NPM);
+        assert_eq!(n.verdict.as_ref().unwrap().source, VerdictSource::Rule);
+        assert_eq!(
+            n.blocked,
+            Some(Blocked::InstalledApp {
+                name: "Odd Installer".into()
+            })
+        );
+        assert_eq!(
+            row(&fx, r"AppData\Local").blocked,
+            Some(Blocked::ContainsInstalledApp)
+        );
+    }
+
+    /// P-1 at quarantine: a vendor row is checked for an install location new since the scan,
+    /// even where no noted row is.
+    #[test]
+    fn m4b_audit_p1_vendor_row_checked_for_a_new_install_folder() {
+        let mut fx = scan_with(
+            |home| {
+                sparse_file(&home.join(STUDIO).join(r"GameA\data.bin"), 150 * MIB);
+                write_file(&home.join(STUDIO).join(r"Tiny\data.bin"), 10);
+            },
+            env_in,
+            1,
+        );
+        assert!(row(&fx, STUDIO).app_vendor.is_some());
+        let mut now = env_in(&fx.home);
+        installed(
+            &mut now,
+            "T",
+            "Tiny Tool",
+            &fx.path(&format!(r"{STUDIO}\Tiny")),
+        );
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[STUDIO]);
+        assert!(matches!(only_skip(&r), Skip::AppCheck { why }
+            if why == "스캔 뒤 설치된 앱의 설치 폴더로 확인됨: Tiny Tool"));
+        assert!(fx.path(STUDIO).exists());
+    }
+
+    /// P-2: a vendor row counts the saves and the installed products it would take with it.
+    #[test]
+    fn m4b_audit_p2_vendor_summary_counts_saves_and_installed() {
+        let fx = scan_with(
+            |home| {
+                sparse_file(&home.join(STUDIO).join(r"GameA\data.bin"), 150 * MIB);
+                write_file(&home.join(STUDIO).join(r"GameA\Saves\slot1.sav"), 10);
+                sparse_file(&home.join(STUDIO).join(r"GameB\data.bin"), 150 * MIB);
+                sparse_file(&home.join(STUDIO).join(r"GameC\data.bin"), 150 * MIB);
+            },
+            |home| {
+                let mut env = env_in(home);
+                installed(&mut env, "GB", "GameB", Path::new(r"D:\Games\GameB"));
+                env
+            },
+            GIB,
+        );
+        assert_eq!(
+            row(&fx, STUDIO).app_vendor,
+            Some(VendorSummary {
+                units: 3,
+                no_trace: 2,
+                installed: 1,
+                save_files: 1,
+            })
+        );
+    }
+
+    /// P-2: a "모름" row inside a noted unit is checked against that unit's note.
+    #[test]
+    fn m4b_audit_p2_row_inside_a_noted_unit_is_rechecked() {
+        const GAME: &str = r"AppData\Local\OldGame";
+        const SAVED: &str = r"AppData\Local\OldGame\Saved";
+        let mut fx = scan_with(
+            |home| {
+                sparse_file(&home.join(GAME).join("data.bin"), 150 * MIB);
+                write_file(&home.join(SAVED).join("slot.sav"), 10);
+            },
+            env_in,
+            1,
+        );
+        assert!(matches!(
+            row(&fx, GAME).app_link,
+            Some(AppLink::NoTrace { .. })
+        ));
+        let mut now = env_in(&fx.home);
+        installed(&mut now, "OG", "OldGame", Path::new(r"D:\Games\OldGame"));
+        fx.env.apps = now_from(now);
+        let r = fx.quarantine(&[SAVED]);
+        assert!(matches!(only_skip(&r), Skip::AppCheck { why }
+            if why == "OldGame: 스캔 뒤 설치됨: OldGame"));
+        assert!(fx.path(SAVED).join("slot.sav").exists());
+    }
+
+    /// P-4: the rows inside an install folder are in its column, so they fold into its row.
+    #[test]
+    fn m4b_audit_p4_rows_inside_an_install_folder_join_its_column() {
+        const SQ: &str = r"AppData\Local\Squirrelish";
+        let fx = scan_with(
+            |home| {
+                write_file(&home.join(SQ).join("Update.exe"), 100);
+                sparse_file(&home.join(SQ).join(r"app-1.0\data.bin"), 150 * MIB);
+            },
+            |home| {
+                let mut env = env_in(home);
+                installed(&mut env, "SQ", "Squirrelish", &home.join(SQ));
+                env
+            },
+            GIB,
+        );
+        crate::core::scan::tests::t5::assert_bytes_add_up(&fx.result);
+        let sq = row(&fx, SQ);
+        assert_eq!(sq.category, Some(Category::UninstallApp));
+        assert!(sq.tree_bytes >= 150 * MIB);
+        let column = |c: Category| {
+            fx.result
+                .summary
+                .categories
+                .iter()
+                .find(|t| t.category == c)
+                .map_or(0, |t| t.bytes)
+        };
+        assert!(column(Category::UninstallApp) >= 150 * MIB);
+        assert!(column(Category::NeedsReview) < 150 * MIB);
+    }
+
+    /// P-7: a moved row with notes says in the log what it was and that the check passed.
+    #[test]
+    fn m4b_audit_p7_moved_row_logs_its_state() {
+        const GAME: &str = r"AppData\Local\OldGame";
+        let fx = scan_with(
+            |home| sparse_file(&home.join(GAME).join("data.bin"), 150 * MIB),
+            env_in,
+            1,
+        );
+        let r = fx.quarantine(&[GAME]);
+        assert_eq!(r.moved(), 1, "{:?}", r.items);
+        let logs = fx.logs();
+        let moved = logs.iter().find(|l| l.result == "ok").expect("logged");
+        let detail = moved.detail.as_deref().unwrap();
+        assert!(
+            detail.ends_with(", 앱 데이터 재검사 통과(설치 흔적 없음)"),
+            "{detail}"
+        );
+        assert!(!detail.contains("OldGame"));
+    }
+}

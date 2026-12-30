@@ -49,12 +49,18 @@ impl AppLink {
 }
 
 /// A vendor folder's line: its products are noted one by one, the vendor only counts them.
+/// Choosing the vendor takes them all, so the screen asks every time and warns about the saves
+/// of its "설치 흔적 없음" products (M4b audit P-2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VendorSummary {
     /// Products with a note.
     pub units: u32,
     /// Of those, "설치 흔적 없음".
     pub no_trace: u32,
+    /// Of those, "설치됨" (an install folder blocks the vendor instead).
+    pub installed: u32,
+    /// Save-like files in its "설치 흔적 없음" products.
+    pub save_files: u32,
 }
 
 /// What the scan knows about one candidate folder.
@@ -107,16 +113,22 @@ fn matches_any(names: &[&str], e: &AppEntry) -> bool {
         .any(|n| theirs.iter().any(|t| names::same_app(n, t)))
 }
 
+fn installed_at(path: &CanonPath) -> impl Fn(&&AppEntry) -> bool + '_ {
+    move |e| e.install_dirs.iter().any(|d| related(d, path))
+}
+
+/// An installed app (not a running program) whose install location is here, inside or around.
+pub fn install_dir_at<'a>(path: &CanonPath, inv: &'a AppInventory) -> Option<&'a AppEntry> {
+    inv.entries
+        .iter()
+        .filter(|e| e.source != AppSource::Processes)
+        .find(installed_at(path))
+}
+
 /// Step 1: an install location here, inside or around (조심할 점 3), or a program running from
 /// one of those.
 fn path_link(path: &CanonPath, inv: &AppInventory) -> Option<AppLink> {
-    let installed_here = |e: &&AppEntry| e.install_dirs.iter().any(|d| related(d, path));
-    if let Some(e) = inv
-        .entries
-        .iter()
-        .filter(|e| e.source != AppSource::Processes)
-        .find(installed_here)
-    {
+    if let Some(e) = install_dir_at(path, inv) {
         return Some(AppLink::InstallDir {
             name: e.name.clone(),
             via: e.source,
@@ -126,7 +138,7 @@ fn path_link(path: &CanonPath, inv: &AppInventory) -> Option<AppLink> {
         .entries
         .iter()
         .filter(|e| e.source == AppSource::Processes)
-        .find(installed_here)
+        .find(installed_at(path))
     {
         return Some(AppLink::Installed {
             name: e.name.clone(),

@@ -145,7 +145,7 @@ describe("dialogs", () => {
 
   it("the check warnings say quarantine can be undone (3A)", () => {
     const node = makeNode({ id: 5, name: "Downloads", path: "C:\\Users\\me\\Downloads", verdict: makeVerdict({ grade: "user_data", source: "rule", reason: "내려받은 파일" }) });
-    render(<WarningModal node={node} kind="normal" rulesFailed={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    render(<WarningModal node={node} nodes={[node]} kind="normal" rulesFailed={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
     expect(screen.getByRole("dialog").textContent).toContain("격리는 격리함에서 복원할 수 있습니다.");
   });
 });

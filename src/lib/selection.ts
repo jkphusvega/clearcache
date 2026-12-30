@@ -5,6 +5,7 @@
 import type { FlatNode, GroupBlock, GroupView, MemberBlock, Refusal, RowState, RuleGroup, SelectionView, TotalView } from "../types";
 import { formatBytes } from "./format";
 import { blockedText } from "./grade";
+import { noteAbove } from "./apps";
 
 export interface RowSel {
   state: RowState;
@@ -108,11 +109,14 @@ export function boxState(nodes: FlatNode[], node: FlatNode, sel: SelectionIndex)
 /** Which warning a check needs (3A): none, the plain one, or the strong one with a confirm box. */
 export type Warning = "none" | "normal" | "strong";
 
-export function warningFor(node: FlatNode): Warning {
+export function warningFor(node: FlatNode, nodes: readonly FlatNode[] = []): Warning {
   // Someone's clone inside a rule folder (Q3): their work, asked every time.
   if (node.repo_inside != null) return "strong";
   // Leftover app data with save-like files (M4b): what a reinstall would have continued from.
-  if (node.app_link?.state === "no_trace" && node.app_link.save_files > 0) return "strong";
+  // A vendor row takes its products' saves along, a row inside a unit is part of it (audit P-2).
+  const link = node.app_link ?? noteAbove(nodes, node)?.app_link;
+  if (link?.state === "no_trace" && link.save_files > 0) return "strong";
+  if ((node.app_vendor?.save_files ?? 0) > 0) return "strong";
   const v = node.verdict;
   if (!v) return "none";
   if (v.grade === "user_data" && v.source === "safety") return "strong";
@@ -122,9 +126,9 @@ export function warningFor(node: FlatNode): Warning {
 
 /** A row with an app data note asks every time, whatever "이번 스캔 동안 다시 묻지 않기" says, and
  * its dialog has no such box (M4b audit P-2): the save hint must not vanish because of another
- * "모름" row. */
-export function alwaysAsks(node: FlatNode): boolean {
-  return node.app_link != null;
+ * "모름" row. So does a vendor row (it takes its products along) and a row inside a noted unit. */
+export function alwaysAsks(node: FlatNode, nodes: readonly FlatNode[] = []): boolean {
+  return node.app_link != null || node.app_vendor != null || noteAbove(nodes, node) != null;
 }
 
 export function memberBlockText(b: MemberBlock): string {
