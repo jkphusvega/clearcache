@@ -35,7 +35,7 @@ pub fn norm(path: &Path) -> String {
     fold(s.trim_end_matches('\\'))
 }
 
-fn components(path: &Path) -> Vec<String> {
+pub(crate) fn components(path: &Path) -> Vec<String> {
     let s = path.to_string_lossy().replace('/', "\\");
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
     s.split('\\')

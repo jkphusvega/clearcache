@@ -29,6 +29,7 @@ fn cfg(root: &Path) -> ScanConfig {
         rules: None,
         protect: None,
         rules_failed: None,
+        apps: None,
     }
 }
 
@@ -830,6 +831,7 @@ pub(crate) mod t4 {
             },
             rules: Some(matcher.clone()),
             protect: Some(Arc::new(ctx)),
+            apps: None,
         };
         let out = walk(root, "root", &wcfg, &Progress::default()).expect("not cancelled");
         Scan {
@@ -1211,7 +1213,7 @@ pub(crate) mod t5 {
     /// 7D, D6, D13: every row with rows below holds exactly their sum, the end rows of each
     /// column add up to that column, the columns add up to the root, and no column holds a
     /// grade it should not.
-    fn assert_bytes_add_up(r: &ScanResult) {
+    pub(crate) fn assert_bytes_add_up(r: &ScanResult) {
         let mut below = vec![0u64; r.nodes.len()];
         let mut has_child = vec![false; r.nodes.len()];
         for n in &r.nodes {

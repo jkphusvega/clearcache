@@ -11,10 +11,14 @@ pub mod walk;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::core::accounting::{self, AccountingUpdate, FileOpener, OnUnreadable, Scope, ScopeNode};
+use crate::core::apps::data::AppsData;
+use crate::core::apps::env::{AppEnv, AppFolder, Win32AppEnv};
+use crate::core::apps::link::{AppLink, VendorSummary};
+use crate::core::apps::{inventory, AppInventory, SourceState, SourceStatus};
 use crate::core::paths;
 use crate::core::protect::{CanonPath, ItemSnapshot, ProtectContext, Unresolved};
 use crate::core::quarantine::fsops::{self, FileId};
@@ -26,7 +30,7 @@ use policy::PolicyContext;
 use progress::{Phase, Progress};
 use std::sync::Arc;
 use syncroots::SyncRootDetection;
-use walk::{Skipped, TreeNode, WalkConfig};
+use walk::{AppBase, Skipped, TreeNode, WalkApps, WalkConfig};
 
 pub const GIB: u64 = 1 << 30;
 pub const DEFAULT_THRESHOLD: u64 = GIB;
@@ -107,6 +111,27 @@ pub struct FlatNode {
     /// Q3): where it is, relative to the row. Kept out of auto-check and group presses, and
     /// checked only through the strong warning.
     pub repo_inside: Option<String>,
+    /// An app data candidate's note (M4b): installed, install folder, no trace, or unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_link: Option<AppLink>,
+    /// A vendor folder's count of its products' notes (M4b).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_vendor: Option<VendorSummary>,
+}
+
+/// The installed-app check behind the notes, for the line above the table (M4b). Stays on the
+/// device: the log keeps only the states and counts.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppsSummary {
+    pub sources: Vec<SourceStatus>,
+    /// Launchers found whose games were not checked.
+    pub unsupported_launchers: Vec<String>,
+    /// Install locations that could not be used (a core source's bad values).
+    pub dropped_paths: u32,
+    /// A core source not read: nothing is "설치 흔적 없음" in this scan.
+    pub core_gap: Option<String>,
+    pub no_trace_count: u32,
+    pub no_trace_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -145,6 +170,9 @@ pub struct ScanSummary {
     /// Protected locations that could not be resolved (paths they cover are blocked).
     pub protection_unresolved: Vec<Unresolved>,
     pub threshold_bytes: u64,
+    /// `None`: the scan reaches no app data base folder (eng review A2) or the data failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apps: Option<AppsSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +223,87 @@ pub struct ScanConfig {
     pub protect: Option<Arc<ProtectContext>>,
     /// The built-in rules failed to load (shown as a warning line).
     pub rules_failed: Option<String>,
+    /// App data notes (M4b). `None`: none in this scan.
+    pub apps: Option<AppsConfig>,
+}
+
+/// A candidate place this big stays a row (U-L1).
+pub const APP_MIN_BYTES: u64 = 100 << 20;
+/// Changed within this many days: not "설치 흔적 없음" (U-L1).
+pub const APP_IDLE_DAYS: u32 = 90;
+/// How long after the scan starts the inventory may take (eng review A1).
+pub const APP_WAIT: Duration = Duration::from_secs(5);
+
+/// Where app data candidates are and how the installed apps are read (M4b).
+#[derive(Clone)]
+pub struct AppsConfig {
+    pub data: Arc<AppsData>,
+    pub env: Arc<dyn AppEnv>,
+    /// Base folders, and whether each is `AppData\LocalLow`.
+    pub bases: Vec<(PathBuf, bool)>,
+    pub min_bytes: u64,
+    pub idle_days: u32,
+    pub wait: Duration,
+}
+
+impl std::fmt::Debug for AppsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppsConfig")
+            .field("bases", &self.bases)
+            .field("min_bytes", &self.min_bytes)
+            .field("idle_days", &self.idle_days)
+            .field("wait", &self.wait)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppsConfig {
+    /// `None` when the scan root neither holds nor lies in a base folder (eng review A2). A
+    /// base folder the shell does not give is left out: no notes below it.
+    pub fn new(root: &Path, data: Arc<AppsData>, env: Arc<dyn AppEnv>) -> Option<Self> {
+        let bases: Vec<(PathBuf, bool)> = [
+            (AppFolder::LocalAppData, false),
+            (AppFolder::LocalAppDataLow, true),
+            (AppFolder::RoamingAppData, false),
+        ]
+        .into_iter()
+        .filter_map(|(f, low)| env.folder(f).map(|p| (p, low)))
+        .collect();
+        let reached = bases
+            .iter()
+            .any(|(b, _)| paths::is_within(root, b) || paths::is_within(b, root));
+        reached.then(|| Self {
+            data,
+            env,
+            bases,
+            min_bytes: APP_MIN_BYTES,
+            idle_days: APP_IDLE_DAYS,
+            wait: APP_WAIT,
+        })
+    }
+
+    fn walk(&self) -> WalkApps {
+        WalkApps {
+            bases: self
+                .bases
+                .iter()
+                .map(|(p, low)| AppBase {
+                    comps: paths::components(p),
+                    low: *low,
+                })
+                .collect(),
+            skip: self.data.skip.clone(),
+            min_bytes: self.min_bytes,
+            save: self.data.save_patterns.clone(),
+        }
+    }
+}
+
+/// The built-in app data, parsed once. `None` when it fails: the feature is off (plan "데이터").
+pub fn builtin_apps() -> Option<Arc<AppsData>> {
+    static DATA: OnceLock<Option<Arc<AppsData>>> = OnceLock::new();
+    DATA.get_or_init(|| crate::core::apps::data::builtin().data)
+        .clone()
 }
 
 impl ScanConfig {
@@ -228,6 +337,7 @@ impl ScanConfig {
             rules: Some(builtin_rules().0),
             protect: None,
             rules_failed: builtin_rules().1,
+            apps: builtin_apps().and_then(|d| AppsConfig::new(&t.root, d, Arc::new(Win32AppEnv))),
         }
     }
 }
@@ -311,6 +421,7 @@ pub fn walk_phase(
 ) -> Option<(ScanResult, AccountingPlan)> {
     progress.begin_phase(Phase::Walk);
     let started = Instant::now();
+    let inventory_job = cfg.apps.as_ref().map(|a| start_inventory(a, started));
     let protect = cfg.rules.as_ref().map(|_| {
         cfg.protect
             .clone()
@@ -323,9 +434,15 @@ pub fn walk_phase(
         policy: cfg.policy.clone(),
         rules: cfg.rules.clone(),
         protect: protect.clone(),
+        apps: cfg.apps.as_ref().map(|a| Arc::new(a.walk())),
     };
     let out = pool().install(|| walk::walk(&cfg.root, &cfg.root_display, &wcfg, progress))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    // The walk usually outlasts the inventory; if not, wait for it up to its deadline.
+    let inventory: Option<AppInventory> = inventory_job.map(|(rx, deadline)| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| inventory::timed_out())
+    });
     // Roots found by their markers join the detection, so flattening, accounting and selection
     // treat them like registered ones. Callers take the detection from the summary from here on.
     let mut merged = sync.clone();
@@ -334,23 +451,32 @@ pub fn walk_phase(
 
     // `flatten` recurses as deep as the walk did (`MAX_DEPTH`), so it runs on the walk pool's
     // large stacks too, not on the caller's thread (2 MB for a Tauri blocking task).
-    let tidied = pool().install(|| {
-        let mut nodes = Vec::new();
-        let mut facts = Vec::new();
-        flatten(out.root, None, cfg, sync, &mut nodes, &mut facts);
-        tree::tidy(
-            nodes,
-            facts,
-            &tree::TidyInput {
-                rules: cfg.rules.as_deref(),
-                ctx: protect.as_deref(),
-                threshold: cfg.threshold,
-                read_only_volume: cfg.read_only_volume,
-                scan_start,
-                rules_failed: cfg.rules_failed.is_some(),
-            },
-        )
-    });
+    let tidied =
+        pool().install(|| {
+            let mut nodes = Vec::new();
+            let mut facts = Vec::new();
+            flatten(out.root, None, cfg, sync, &mut nodes, &mut facts);
+            tree::tidy(
+                nodes,
+                facts,
+                &tree::TidyInput {
+                    rules: cfg.rules.as_deref(),
+                    ctx: protect.as_deref(),
+                    threshold: cfg.threshold,
+                    read_only_volume: cfg.read_only_volume,
+                    scan_start,
+                    rules_failed: cfg.rules_failed.is_some(),
+                    apps: cfg.apps.as_ref().zip(inventory.as_ref()).map(|(a, inv)| {
+                        tree::AppsInput {
+                            inventory: inv,
+                            data: &a.data,
+                            idle_days: a.idle_days,
+                            min_bytes: a.min_bytes,
+                        }
+                    }),
+                },
+            )
+        });
     let mut nodes = tidied.nodes;
     let mut categories = tidied.categories;
     let mut temp_members = tidied.temp_members;
@@ -388,6 +514,7 @@ pub fn walk_phase(
             .map(|c| c.unresolved().to_vec())
             .unwrap_or_default(),
         threshold_bytes: cfg.threshold,
+        apps: inventory.as_ref().map(|inv| apps_summary(inv, &nodes)),
     };
     Some((
         ScanResult {
@@ -400,6 +527,35 @@ pub fn walk_phase(
         },
         plan,
     ))
+}
+
+/// Collects the installed apps on a thread of its own until `wait` after `started`.
+fn start_inventory(a: &AppsConfig, started: Instant) -> (mpsc::Receiver<AppInventory>, Instant) {
+    let deadline = started + a.wait;
+    let (tx, rx) = mpsc::channel();
+    let (env, data) = (a.env.clone(), a.data.clone());
+    // A thread that cannot start drops `tx`: the wait ends at once, as timed out.
+    let _ = std::thread::Builder::new()
+        .name("app-inventory".into())
+        .spawn(move || {
+            let _ = tx.send(inventory::collect(env.as_ref(), &data, deadline));
+        });
+    (rx, deadline)
+}
+
+fn apps_summary(inv: &AppInventory, nodes: &[FlatNode]) -> AppsSummary {
+    let no_trace: Vec<&FlatNode> = nodes
+        .iter()
+        .filter(|n| n.in_tree && matches!(n.app_link, Some(AppLink::NoTrace { .. })))
+        .collect();
+    AppsSummary {
+        sources: inv.sources.clone(),
+        unsupported_launchers: inv.unsupported_launchers.clone(),
+        dropped_paths: inv.dropped_paths,
+        core_gap: inv.core_gap(),
+        no_trace_count: no_trace.len() as u32,
+        no_trace_bytes: no_trace.iter().map(|n| n.tree_bytes).sum(),
+    }
 }
 
 /// Opens every selectable folder or file row, and every member of a selectable Temp virtual
@@ -654,6 +810,19 @@ fn flatten(
         direct_entries: n.direct_entries,
         pinned: n.pinned,
         git_at: n.git_at.take(),
+        app: match n.app_level {
+            Some(level @ (1 | 2)) => Some(tree::AppFacts {
+                level,
+                low: n.app_low,
+                exe_files: n.exe_files,
+                save_files: n.save_files,
+                save_example: n.save_example.take(),
+                direct_dirs: n.direct_dirs,
+                latest: n.latest_touch.max(n.latest_mtime),
+                unreadable: n.skipped_descendants > 0,
+            }),
+            _ => None,
+        },
     });
     let mut exts: Vec<_> = n.exts.drain().collect();
     exts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -698,6 +867,8 @@ fn flatten(
         blocked: None,
         item_count: None,
         repo_inside: None,
+        app_link: None,
+        app_vendor: None,
     });
     n.children.sort_by(|a, b| {
         b.logical
@@ -802,8 +973,34 @@ pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
             None => format!("{}={}", r.source, r.found),
         })
         .collect();
+    // States and counts only: no app names, no reasons (they can hold paths), plan 조심할 점 16.
+    let apps = match &s.apps {
+        None => "-".to_string(),
+        Some(a) => {
+            let sources: Vec<String> = a
+                .sources
+                .iter()
+                .map(|x| {
+                    let state = match x.state {
+                        SourceState::Ok => "ok",
+                        SourceState::Absent => "absent",
+                        SourceState::Failed(_) => "failed",
+                        SourceState::Partial(_) => "partial",
+                    };
+                    format!("{:?}={state}:{}", x.source, x.entries)
+                })
+                .collect();
+            format!(
+                "[{}] launchers={} dropped={} no_trace={}",
+                sources.join(" "),
+                a.unsupported_launchers.len(),
+                a.dropped_paths,
+                a.no_trace_count
+            )
+        }
+    };
     format!(
-        "ts={ts} target={} root=\"{}\" bytes={} files={} walk_ms={} file_id_ms={} accounting={:?} accounting_ms={} skipped={} cloud_only={} sync=[{}]\n",
+        "ts={ts} target={} root=\"{}\" bytes={} files={} walk_ms={} file_id_ms={} accounting={:?} accounting_ms={} skipped={} cloud_only={} sync=[{}] apps={}\n",
         s.target_id,
         s.root_display,
         s.total_logical_bytes,
@@ -815,8 +1012,11 @@ pub fn scan_log_line(s: &ScanSummary, ts: u64) -> String {
         s.skipped_count,
         s.cloud_only_files,
         sync.join(" "),
+        apps,
     )
 }
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_apps;

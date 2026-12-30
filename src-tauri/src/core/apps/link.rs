@@ -48,6 +48,15 @@ impl AppLink {
     }
 }
 
+/// A vendor folder's line: its products are noted one by one, the vendor only counts them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VendorSummary {
+    /// Products with a note.
+    pub units: u32,
+    /// Of those, "설치 흔적 없음".
+    pub no_trace: u32,
+}
+
 /// What the scan knows about one candidate folder.
 #[derive(Debug, Clone)]
 pub struct Candidate<'a> {

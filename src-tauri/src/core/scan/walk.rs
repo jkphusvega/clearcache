@@ -22,6 +22,7 @@ use super::policy::{DirDecision, DirPolicy, PolicyContext, TAG_SYSTEM};
 use super::progress::Progress;
 use super::syncroots;
 use super::GIB;
+use crate::core::apps::data::SavePatterns;
 use crate::core::paths;
 use crate::core::protect::{
     file_protection, CanonPath, ProtectContext, Protection, Protections, Reason, Stop,
@@ -83,6 +84,81 @@ pub struct TreeNode {
     /// included. Temp members and rule folders use it (Q3: a clone inside `node_modules`):
     /// `repo_root` is not looked for below a stopping rule folder.
     pub git_at: Option<PathBuf>,
+    /// Depth below an app data base folder (M4b): 0 the base itself, 1 and 2 the candidate
+    /// places, 3 anything deeper. `None` outside every base and below a skipped folder.
+    pub app_level: Option<u8>,
+    /// The base is `AppData\LocalLow`, where every folder directly inside is a vendor.
+    pub app_low: bool,
+    /// `.exe`, `.dll`, `.sys`, `.msi` files at or below (counted inside a base only).
+    pub exe_files: u32,
+    /// Files that look like game saves at or below (counted inside a base only).
+    pub save_files: u32,
+    /// The first of them.
+    pub save_example: Option<PathBuf>,
+    /// Folders listed directly in this folder (links excluded).
+    pub direct_dirs: u32,
+    /// A candidate place of `min_bytes` or more lies below, so this node stays (M4b).
+    pub keeps_app_node: bool,
+}
+
+/// Executable files: a folder holding one may be the app itself, not its data.
+pub const EXE_EXTS: &[&str] = &[".exe", ".dll", ".sys", ".msi"];
+
+/// Where app data candidates are, and what to count below them (M4b, eng review A5).
+#[derive(Debug, Clone)]
+pub struct WalkApps {
+    pub bases: Vec<AppBase>,
+    /// Folder names directly inside a base that are never candidates (`apps.json` `skip`).
+    pub skip: Vec<String>,
+    /// A candidate place this big stays a node whatever the threshold.
+    pub min_bytes: u64,
+    pub save: SavePatterns,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppBase {
+    /// Components as `paths::components` gives them, compared case-insensitively.
+    pub comps: Vec<String>,
+    pub low: bool,
+}
+
+impl WalkApps {
+    /// The level of a folder at `path` that no base folder holds yet: `Some(0)` for a base.
+    fn level_of(&self, path: &Path) -> Option<(u8, bool)> {
+        let comps = paths::components(path);
+        self.bases.iter().find_map(|b| {
+            let inside = comps.len() >= b.comps.len()
+                && b.comps.iter().zip(&comps).all(|(x, y)| paths::eq_ci(x, y));
+            if !inside {
+                return None;
+            }
+            let below = &comps[b.comps.len()..];
+            if below.first().is_some_and(|n| self.skipped(n)) {
+                return Some(None);
+            }
+            Some(Some((below.len().min(3) as u8, b.low)))
+        })?
+    }
+
+    fn skipped(&self, name: &str) -> bool {
+        self.skip.iter().any(|s| paths::eq_ci(s, name))
+    }
+
+    fn save_folder(&self, name: &str) -> bool {
+        self.save.folders.iter().any(|f| paths::eq_ci(f, name)) || self.save_name(name)
+    }
+
+    fn save_name(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        self.save
+            .name_contains
+            .iter()
+            .any(|s| lower.contains(&s.to_lowercase()))
+    }
+
+    fn save_file(&self, name: &str, ext: &str) -> bool {
+        self.save_name(name) || self.save.exts.iter().any(|e| e.eq_ignore_ascii_case(ext))
+    }
 }
 
 /// The shallower of two `.git` holders (fewer components; the first on a tie).
@@ -115,6 +191,8 @@ pub struct WalkConfig {
     pub rules: Option<Arc<RuleMatcher>>,
     /// `None`: no path-based protection.
     pub protect: Option<Arc<ProtectContext>>,
+    /// `None`: no app data candidates (M4b A2: the scan does not reach a base folder).
+    pub apps: Option<Arc<WalkApps>>,
 }
 
 pub struct WalkOutput {
@@ -136,6 +214,8 @@ struct Shared<'a> {
     skipped_count: AtomicU64,
     cloud_only: AtomicU64,
     marker_roots: Mutex<Vec<PathBuf>>,
+    /// Components of the scan root: a folder at `depth` has this many plus `depth`.
+    root_comps: usize,
 }
 
 impl Shared<'_> {
@@ -168,6 +248,11 @@ struct Above {
     self_cloud: bool,
     /// This folder is a marked sync root or lies below one (`syncroots::MARKERS`, M4 T0).
     marked_sync: bool,
+    /// `TreeNode::app_level` of this folder.
+    app_level: Option<u8>,
+    app_low: bool,
+    /// This folder is a save folder or lies below one: every file in it counts as a save.
+    in_save: bool,
 }
 
 /// Returns `None` if cancelled.
@@ -184,7 +269,13 @@ pub fn walk(
         skipped_count: AtomicU64::new(0),
         cloud_only: AtomicU64::new(0),
         marker_roots: Mutex::new(Vec::new()),
+        root_comps: paths::components(root).len(),
     };
+    let (app_level, app_low) = cfg
+        .apps
+        .as_deref()
+        .and_then(|a| a.level_of(root))
+        .map_or((None, false), |(l, low)| (Some(l), low));
     // A scan that starts inside a marked root never lists the marker, so look above it. A
     // folder above that cannot be checked counts as marked (fail closed).
     let marked_sync = match syncroots::marked_ancestor(root) {
@@ -213,6 +304,8 @@ pub fn walk(
         None,
         Above {
             marked_sync,
+            app_level,
+            app_low,
             ..Above::default()
         },
     );
@@ -345,8 +438,11 @@ fn walk_dir(
         protections: own_protections(sh, &path, above),
         in_repo: above.in_repo,
         latest_touch: above.self_touch,
+        app_level: above.app_level,
+        app_low: above.app_low,
         ..Default::default()
     };
+    let apps = sh.cfg.apps.as_deref().filter(|_| above.app_level.is_some());
     let in_sync_root = node.protections.self_.contains(&Reason::SyncRoot);
     let (mut logical, mut files) = (0u64, 0u64);
     let mut subdirs: Vec<Sub> = Vec::new();
@@ -429,6 +525,17 @@ fn walk_dir(
                 if mail {
                     node.mail_bytes += size;
                 }
+                if let Some(apps) = apps {
+                    if EXE_EXTS.contains(&ext.as_str()) {
+                        node.exe_files += 1;
+                    }
+                    if above.in_save || apps.save_file(&ename, &ext) {
+                        node.save_files += 1;
+                        if node.save_example.is_none() {
+                            node.save_example = Some(path.join(&os_name));
+                        }
+                    }
+                }
                 *node.exts.entry(ext).or_default() += size;
                 let protected = file_protection(&ename);
                 if above.collect_members {
@@ -459,6 +566,7 @@ fn walk_dir(
                 file_names.push(ename);
             }
             EntryKind::Dir => {
+                node.direct_dirs += 1;
                 // Joined to the plain path with the name as listed: `\\?\` is only for the read
                 // itself (2nd audit D1), and the name is never re-encoded (A1).
                 let child_path = path.join(&os_name);
@@ -525,6 +633,9 @@ fn walk_dir(
                     .is_some_and(|r| r.target_mode == TargetMode::ContentsOlderThan),
                 self_cloud: false,
                 marked_sync: above.marked_sync,
+                app_level: None,
+                app_low: false,
+                in_save: false,
             },
         )
     };
@@ -540,6 +651,14 @@ fn walk_dir(
             let (stop, mut a) = child_above(rule);
             a.self_touch = s.touch;
             a.self_cloud = s.cloud;
+            (a.app_level, a.app_low) = child_app_level(sh, &s, depth, above);
+            a.in_save = a.app_level.is_some()
+                && (above.in_save
+                    || sh
+                        .cfg
+                        .apps
+                        .as_deref()
+                        .is_some_and(|x| x.save_folder(&s.name)));
             (s, rule, stop, a)
         })
         .collect();
@@ -578,6 +697,12 @@ fn walk_dir(
         node.skipped_descendants += c.skipped_descendants;
         node.contains_repo |= c.repo_root || c.contains_repo;
         node.keeps_rule_node |= c.rule.is_some() || c.keeps_rule_node;
+        node.exe_files += c.exe_files;
+        node.save_files += c.save_files;
+        if node.save_example.is_none() {
+            node.save_example.clone_from(&c.save_example);
+        }
+        node.keeps_app_node |= app_keep(sh, c) || c.keeps_app_node;
         node.protections
             .extend(&c.protections.lifted(c.stop == Some(Stop::Bounded)));
         for (k, v) in &c.exts {
@@ -588,9 +713,15 @@ fn walk_dir(
     if above.stopped || node.stop.is_some() {
         // Inside a stopping rule folder: sizes and facts only, no nodes (D9).
         node.keeps_rule_node = false;
+        node.keeps_app_node = false;
     } else {
         node.children.extend(children.into_iter().filter(|c| {
-            c.pinned || c.logical.unwrap_or(0) >= threshold || c.rule.is_some() || c.keeps_rule_node
+            c.pinned
+                || c.logical.unwrap_or(0) >= threshold
+                || c.rule.is_some()
+                || c.keeps_rule_node
+                || app_keep(sh, c)
+                || c.keeps_app_node
         }));
     }
     if unmeasured_other {
@@ -617,6 +748,34 @@ fn walk_dir(
     node.files = Some(files);
     trim_exts(&mut node.exts, MAX_EXTS);
     node
+}
+
+/// The app level of a folder about to be walked, from its parent's (M4b).
+fn child_app_level(sh: &Shared, s: &Sub, depth: usize, above: Above) -> (Option<u8>, bool) {
+    let Some(apps) = sh.cfg.apps.as_deref() else {
+        return (None, false);
+    };
+    match above.app_level {
+        Some(0) if apps.skipped(&s.name) => (None, false),
+        Some(l) => (Some((l + 1).min(3)), above.app_low),
+        // Only a folder as deep as a base can be one.
+        None if apps
+            .bases
+            .iter()
+            .any(|b| b.comps.len() == sh.root_comps + depth + 1) =>
+        {
+            apps.level_of(&s.path)
+                .map_or((None, false), |(l, low)| (Some(l), low))
+        }
+        None => (None, false),
+    }
+}
+
+/// A candidate place (one or two levels below a base) of `min_bytes` or more stays a node.
+fn app_keep(sh: &Shared, c: &TreeNode) -> bool {
+    sh.cfg.apps.as_deref().is_some_and(|a| {
+        matches!(c.app_level, Some(1 | 2)) && c.logical.unwrap_or(0) >= a.min_bytes
+    })
 }
 
 fn trim_exts(exts: &mut HashMap<String, u64>, keep: usize) {

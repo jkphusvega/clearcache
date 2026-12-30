@@ -10,12 +10,20 @@
 //! 4. Temp: a `contents_older_than` rule folder gets a virtual row for its old items and a
 //!    rest row for the recent or protected ones (D10, D23).
 //! 5. Selection blocks and the five columns' totals over end rows (7D, D15, D24).
+//!
+//! M4b: between 1 and 2, app data candidates get their note (`link::annotate`). An installed
+//! app's install folder moves to "앱 제거" and is blocked, and so is every row above it
+//! (eng review A4), before the totals are made.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 use super::walk::Member;
 use super::{FlatNode, GIB};
+use crate::core::apps::data::AppsData;
+use crate::core::apps::link::{self, AppLink, VendorSummary};
+use crate::core::apps::{names, AppInventory};
+use crate::core::paths;
 use crate::core::protect::{CanonPath, ProtectContext, Protection, Protections, Reason, Stop};
 use crate::core::quarantine::fsops::FileId;
 use crate::core::rules::pattern::RuleMatcher;
@@ -81,6 +89,13 @@ pub enum Blocked {
     Unidentified,
     /// Moved to quarantine in this scan (M4 T4).
     Quarantined,
+    /// An installed app's install folder (M4b): removed with the app, from Windows' app list.
+    InstalledApp {
+        name: String,
+    },
+    /// An installed app's install folder lies below (M4b audit P-1): blocked like a folder
+    /// holding something protected, its column unchanged.
+    ContainsInstalledApp,
 }
 
 /// What the "선택 불가" chip groups by (D24).
@@ -166,6 +181,34 @@ pub struct NodeFacts {
     pub pinned: bool,
     /// The shallowest folder holding a `.git`, this one or below, stopping rule folders included.
     pub git_at: Option<PathBuf>,
+    /// One or two levels below an app data base folder (M4b).
+    pub app: Option<AppFacts>,
+}
+
+/// What the walk counted for a candidate place (M4b, eng review A5).
+#[derive(Debug, Clone, Default)]
+pub struct AppFacts {
+    /// 1 or 2 levels below the base.
+    pub level: u8,
+    /// The base is `AppData\LocalLow`.
+    pub low: bool,
+    pub exe_files: u32,
+    pub save_files: u32,
+    pub save_example: Option<PathBuf>,
+    pub direct_dirs: u32,
+    /// FILETIME of the latest write or creation of the folder or anything below.
+    pub latest: u64,
+    /// Something below could not be read.
+    pub unreadable: bool,
+}
+
+/// The inventory and the settings the notes need.
+pub struct AppsInput<'a> {
+    pub inventory: &'a AppInventory,
+    pub data: &'a AppsData,
+    pub idle_days: u32,
+    /// A candidate smaller than this gets no note.
+    pub min_bytes: u64,
 }
 
 pub struct TidyInput<'a> {
@@ -177,6 +220,8 @@ pub struct TidyInput<'a> {
     pub scan_start: u64,
     /// The built-in rules failed to load: every judged row is blocked (audit C-2).
     pub rules_failed: bool,
+    /// App data notes (M4b). `None`: the scan reaches no base folder, or the data failed.
+    pub apps: Option<AppsInput<'a>>,
 }
 
 pub struct Tidied {
@@ -288,6 +333,15 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         }
     }
 
+    // 1b. App data notes, before retention and the totals (M4b, eng review A4). Without rules
+    // nothing is judged, and with the rules failed nothing may be called "설치 흔적 없음".
+    let app_keep = match (&input.apps, input.rules, input.ctx, input.rules_failed) {
+        (Some(apps), Some(_), Some(_), false) => {
+            annotate_apps(&mut nodes, &facts, &parent, apps, input.scan_start)
+        }
+        _ => vec![false; n],
+    };
+
     // 2. Groups and what stays in the tree.
     let threshold = input.threshold;
     let mut by_rule: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -316,7 +370,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
         } else {
             true
         };
-        let wanted = i == 0 || is_rule || facts[i].pinned || big || child_keeps;
+        let wanted = i == 0 || is_rule || facts[i].pinned || big || child_keeps || app_keep[i];
         keep_up[i] = wanted && in_tree[i];
         if let Some(p) = parent[i] {
             keep_up[p] |= keep_up[i];
@@ -334,6 +388,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
             || facts[i].rule.is_some()
             || facts[i].pinned
             || keep_up[i]
+            || app_keep[i]
             || nodes[i].logical_bytes.unwrap_or(0) >= threshold;
         retained[i] = base || {
             let mut p = parent[i];
@@ -639,7 +694,189 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
         blocked: Some(Blocked::NotJudged),
         item_count: Some(count as u32),
         repo_inside: None,
+        app_link: None,
+        app_vendor: None,
     }
+}
+
+/// The folder's own name: the root row's `name` is the scan's display text.
+fn own_name(x: &FlatNode) -> String {
+    Path::new(&x.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| x.name.clone())
+}
+
+fn is_below(parent: &[Option<usize>], mut i: usize, anc: usize) -> bool {
+    while let Some(p) = parent[i] {
+        if p == anc {
+            return true;
+        }
+        i = p;
+    }
+    false
+}
+
+/// Picks the display units among the candidate places and notes each one (plan "후보 자리",
+/// audit P-4): a vendor folder's children are the units and the vendor gets a summary; any
+/// other folder directly inside a base is a unit itself. Returns the rows that stay in the tree
+/// for their note.
+fn annotate_apps(
+    nodes: &mut [FlatNode],
+    facts: &[NodeFacts],
+    parent: &[Option<usize>],
+    apps: &AppsInput,
+    now: u64,
+) -> Vec<bool> {
+    let n = nodes.len();
+    let mut keep = vec![false; n];
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, p) in parent.iter().enumerate() {
+        if let Some(p) = p {
+            children[*p].push(i);
+        }
+    }
+    let big = |x: &FlatNode| x.logical_bytes.unwrap_or(0) >= apps.min_bytes;
+    let level = |i: usize| facts[i].app.as_ref().map(|a| a.level);
+    let mut units: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut vendors: Vec<usize> = Vec::new();
+    for i in 0..n {
+        let Some(a) = &facts[i].app else {
+            continue;
+        };
+        if a.level != 1 || nodes[i].kind != NodeKind::Folder {
+            continue;
+        }
+        let name = own_name(&nodes[i]);
+        let listed = apps
+            .data
+            .vendor_containers
+            .iter()
+            .any(|v| paths::eq_ci(v, &name));
+        let publisher = || {
+            apps.inventory.entries.iter().any(|e| {
+                e.publisher
+                    .as_deref()
+                    .is_some_and(|p| names::same_app(p, &name))
+            })
+        };
+        if a.low || (a.direct_dirs >= 2 && (listed || publisher())) {
+            vendors.push(i);
+            units.extend(
+                children[i]
+                    .iter()
+                    .filter(|c| level(**c) == Some(2) && big(&nodes[**c]))
+                    .map(|c| (*c, Some(i))),
+            );
+        } else if big(&nodes[i]) {
+            units.push((i, None));
+        }
+    }
+    let rules = link::Rules {
+        data: apps.data,
+        idle_days: apps.idle_days,
+        now,
+    };
+    let mut install_dirs: Vec<(usize, String)> = Vec::new();
+    for (i, vendor) in units {
+        let x = &nodes[i];
+        // Only folders nothing else judged: a rule or a safety reason keeps its own verdict.
+        let Some(v) = x
+            .verdict
+            .as_ref()
+            .filter(|v| v.source == VerdictSource::None)
+        else {
+            continue;
+        };
+        let Some(canon) = CanonPath::new(Path::new(&x.path)) else {
+            continue;
+        };
+        let a = facts[i].app.as_ref().expect("units are candidate places");
+        let excluded = x.is_link
+            || x.in_sync_root
+            || !v.protections.is_empty()
+            || matches!(
+                x.blocked,
+                Some(
+                    Blocked::Protected { .. }
+                        | Blocked::ProtectionUnresolved { .. }
+                        | Blocked::SyncDetectionFailed
+                )
+            );
+        let save_example = a
+            .save_example
+            .as_ref()
+            .map(|p| p.strip_prefix(&x.path).unwrap_or(p).display().to_string());
+        let name = own_name(x);
+        let vendor_name = vendor.map(|v| own_name(&nodes[v]));
+        let candidate = link::Candidate {
+            path: &canon,
+            name: &name,
+            vendor: vendor_name.as_deref(),
+            latest: a.latest,
+            unreadable: a.unreadable,
+            exe_files: a.exe_files,
+            save_files: a.save_files,
+            save_example: save_example.as_deref(),
+            excluded,
+        };
+        let Some(note) = link::annotate(&candidate, apps.inventory, &rules) else {
+            continue;
+        };
+        keep[i] = true;
+        if let AppLink::InstallDir { name, .. } = &note {
+            let x = &mut nodes[i];
+            let v = x.verdict.as_mut().expect("checked above");
+            v.action = Action::UninstallApp;
+            x.category = Some(v.category());
+            x.blocked = Some(Blocked::InstalledApp { name: name.clone() });
+            install_dirs.push((i, name.clone()));
+        }
+        nodes[i].app_link = Some(note);
+    }
+    // An install folder blocks what is inside it (unless a rule or safety reason judged that
+    // row) and, like a protection, every row above it (audit P-1).
+    for (i, name) in install_dirs {
+        // Pre-order: the rows inside come right after it.
+        for (j, x) in nodes.iter_mut().enumerate().skip(i + 1) {
+            if !is_below(parent, j, i) {
+                break;
+            }
+            let plain = x
+                .verdict
+                .as_ref()
+                .is_some_and(|v| v.source == VerdictSource::None);
+            if plain && x.blocked.is_none() {
+                x.blocked = Some(Blocked::InstalledApp { name: name.clone() });
+            }
+        }
+        let mut p = parent[i];
+        while let Some(q) = p {
+            if nodes[q].blocked.is_none() {
+                nodes[q].blocked = Some(Blocked::ContainsInstalledApp);
+            }
+            p = parent[q];
+        }
+    }
+    for v in vendors {
+        let notes: Vec<&AppLink> = children[v]
+            .iter()
+            .filter_map(|c| nodes[*c].app_link.as_ref())
+            .collect();
+        if notes.is_empty() {
+            continue;
+        }
+        let no_trace = notes
+            .iter()
+            .filter(|l| matches!(l, AppLink::NoTrace { .. }))
+            .count();
+        nodes[v].app_vendor = Some(VendorSummary {
+            units: notes.len() as u32,
+            no_trace: no_trace as u32,
+        });
+        keep[v] = true;
+    }
+    keep
 }
 
 /// Where the `.git` is, as the warning names it: its folder relative to the row, or the row's

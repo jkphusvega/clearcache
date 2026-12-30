@@ -101,6 +101,23 @@ pub fn collect(env: &dyn AppEnv, data: &AppsData, deadline: Instant) -> AppInven
     inv
 }
 
+/// The inventory when the wait ran out before it was ready (eng review A1): every source
+/// failed, so nothing can be "설치 흔적 없음".
+pub fn timed_out() -> AppInventory {
+    AppInventory {
+        sources: CORE
+            .into_iter()
+            .chain(AUXILIARY)
+            .map(|(source, _)| SourceStatus {
+                source,
+                state: SourceState::Failed(TIMED_OUT.into()),
+                entries: 0,
+            })
+            .collect(),
+        ..AppInventory::default()
+    }
+}
+
 /// Resolves every install location, drops the unusable ones and the shared vendor folders.
 fn resolve_all(env: &dyn AppEnv, raw: Vec<RawEntry>, inv: &mut AppInventory) {
     let filter = PathFilter::new(env);
