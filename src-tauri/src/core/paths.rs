@@ -142,10 +142,14 @@ pub enum KnownFolder {
     Videos,
     Music,
     LocalAppData,
+    /// `AppData\LocalLow` (M4b): Unity games keep their data here.
+    LocalAppDataLow,
     RoamingAppData,
     Profile,
     ProgramFiles,
     ProgramFilesX86,
+    /// `%ProgramData%` (M4b): Epic manifests, launcher folders.
+    ProgramData,
 }
 
 /// `SHGetKnownFolderPath`: where the shell keeps a known folder now (redirected or moved
@@ -191,13 +195,16 @@ fn debug_folder(home: &Path, folder: KnownFolder) -> Option<PathBuf> {
     let rel = match folder {
         KnownFolder::Profile => "",
         KnownFolder::LocalAppData => r"AppData\Local",
+        KnownFolder::LocalAppDataLow => r"AppData\LocalLow",
         KnownFolder::RoamingAppData => r"AppData\Roaming",
         KnownFolder::Documents => "Documents",
         KnownFolder::Desktop => "Desktop",
         KnownFolder::Pictures => "Pictures",
         KnownFolder::Videos => "Videos",
         KnownFolder::Music => "Music",
-        KnownFolder::ProgramFiles | KnownFolder::ProgramFilesX86 => return None,
+        KnownFolder::ProgramFiles | KnownFolder::ProgramFilesX86 | KnownFolder::ProgramData => {
+            return None
+        }
     };
     Some(if rel.is_empty() {
         home.to_path_buf()
@@ -375,9 +382,10 @@ mod win {
         use super::KnownFolder as K;
         use windows::Win32::System::Com::CoTaskMemFree;
         use windows::Win32::UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Music,
-            FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-            FOLDERID_RoamingAppData, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+            FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
+            FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData,
+            FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
         };
         let id = match folder {
             K::Documents => FOLDERID_Documents,
@@ -386,6 +394,8 @@ mod win {
             K::Videos => FOLDERID_Videos,
             K::Music => FOLDERID_Music,
             K::LocalAppData => FOLDERID_LocalAppData,
+            K::LocalAppDataLow => FOLDERID_LocalAppDataLow,
+            K::ProgramData => FOLDERID_ProgramData,
             K::RoamingAppData => FOLDERID_RoamingAppData,
             K::Profile => FOLDERID_Profile,
             K::ProgramFiles => FOLDERID_ProgramFiles,
@@ -455,6 +465,12 @@ mod tests {
             Some(h.join("Documents"))
         );
         assert_eq!(debug_folder(h, KnownFolder::ProgramFiles), None);
+        // M4b: LocalLow is a profile folder; ProgramData stays the system's.
+        assert_eq!(
+            debug_folder(h, KnownFolder::LocalAppDataLow),
+            Some(h.join(r"AppData\LocalLow"))
+        );
+        assert_eq!(debug_folder(h, KnownFolder::ProgramData), None);
     }
 
     #[test]
