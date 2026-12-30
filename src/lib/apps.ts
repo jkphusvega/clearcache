@@ -26,6 +26,15 @@ export const NO_TRACE_SECTION = "설치 흔적 없는 앱 데이터";
 /** Why the section has no group check (plan: one press must not pick dozens of others' data). */
 export const ONE_BY_ONE = "하나씩 확인해서 고르세요";
 export const SAVE_HINT = "게임 세이브나 설정이 들어 있을 수 있습니다. 클라우드 저장을 쓰는지 확인하세요.";
+/** The link on a row the app could not place (Rust `search_folder_name`). */
+export const SEARCH_LABEL = "구글에서 검색";
+export const SEARCH_TIP = "이 폴더 이름만 구글 검색으로 보냅니다. 경로와 설치된 앱 목록은 보내지 않습니다.";
+
+/** Rows that offer the search: "판단 못함" and "설치 흔적 없음" (Rust `search::offered`). */
+export function searchable(link: AppLink | undefined): boolean {
+  return link?.state === "unknown" || link?.state === "no_trace";
+}
+
 export const PLAYER_PREFS_HINT =
   "Unity 게임의 설정(PlayerPrefs)은 레지스트리에 있어 이 폴더를 비워도 남습니다. ClearCache는 레지스트리를 건드리지 않습니다.";
 export const UNINSTALL_HINT = "설정 > 앱 > 설치된 앱에서 제거하세요.";
@@ -123,6 +132,8 @@ export function appsLine(a: AppsSummary): string {
   let line = `설치 목록: ${core.join(" · ")}`;
   if (a.unsupported_launchers.length > 0) line += ` · 확인 못 한 런처: ${a.unsupported_launchers.join(", ")}`;
   if (a.no_trace_count > 0) line += ` · 설치 흔적 없는 앱 데이터 ${a.no_trace_count}개 (${formatBytes(a.no_trace_bytes)})`;
+  // Only a full check can say there are none; a gap shows the warning instead.
+  else if (!a.core_gap) line += " · 설치 흔적 없는 앱 데이터 없음";
   return line;
 }
 

@@ -9,6 +9,7 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::core::accounting::Win32Opener;
+use crate::core::apps::search;
 use crate::core::events::{EventBody, EventSink, ScanEvent};
 use crate::core::quarantine::purge::{self, PurgeReport};
 use crate::core::quarantine::restore::{self, DialogPicker, How, RestoreError, Restored};
@@ -188,6 +189,23 @@ pub fn clear_auto_selection(
     session: State<'_, Arc<ScanSession>>,
 ) -> Result<SelectionView, Refusal> {
     selection::clear_auto(session.inner(), generation)
+}
+
+/// "구글에서 검색" on a "판단 못함" or "설치 흔적 없음" row: Rust takes the name from the scan
+/// result and builds the address itself, so the screen cannot send text or a path out.
+#[tauri::command]
+pub fn search_folder_name(
+    id: u32,
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<(), String> {
+    let name = session
+        .with_node(generation, id, |n| {
+            search::offered(n.app_link.as_ref()).then(|| n.name.clone())
+        })
+        .flatten()
+        .ok_or("검색할 수 없는 행입니다")?;
+    search::open(&search::url(&name))
 }
 
 #[tauri::command]
@@ -537,6 +555,7 @@ mod tests {
         ("toggle_group", &["group_id: u32", "generation: u64"]),
         ("clear_selection", &["generation: u64"]),
         ("clear_auto_selection", &["generation: u64"]),
+        ("search_folder_name", &["id: u32", "generation: u64"]),
         ("get_selection", &[]),
         ("get_scan_result", &[]),
         (

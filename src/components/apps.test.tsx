@@ -10,7 +10,7 @@ import { makeNode, makeVerdict } from "../lib/testNodes";
 import { FolderTree } from "./FolderTree";
 import { WarningModal } from "./WarningModal";
 import { AppsLine } from "./AppsLine";
-import { NO_TRACE_SECTION, ONE_BY_ONE, SAVE_HINT } from "../lib/apps";
+import { NO_TRACE_SECTION, ONE_BY_ONE, SAVE_HINT, SEARCH_LABEL } from "../lib/apps";
 
 afterEach(cleanup);
 
@@ -41,6 +41,42 @@ function tree(nodes: FlatNode[], onPress = vi.fn(), onPressGroup = vi.fn()) {
     />
   );
 }
+
+describe("구글에서 검색", () => {
+  it("is offered on 판단 못함 and 설치 흔적 없음 rows only, and sends the row", async () => {
+    const user = userEvent.setup();
+    const onSearch = vi.fn();
+    const v = makeVerdict();
+    const nodes = [
+      makeNode({ id: 0, parent_id: null, tree_bytes: 10 ** 9 }),
+      makeNode({ id: 1, name: "ms-playwright", verdict: v, app_link: { state: "unknown", why: "최근 90일 안에 바뀜" } }),
+      makeNode({ id: 2, name: "oldgame", verdict: v, app_link: noTrace() }),
+      makeNode({ id: 3, name: "Aside", verdict: v, app_link: { state: "installed", name: "Aside", via: "uninstall", running: false } }),
+      makeNode({ id: 4, name: "plain", verdict: v }),
+    ];
+    render(
+      <FolderTree
+        nodes={nodes}
+        groups={[]}
+        expanded={new Set([0])}
+        onToggle={() => {}}
+        openGroups={new Set()}
+        onToggleGroup={() => {}}
+        sort="size"
+        onSort={() => {}}
+        filter={null}
+        rulesFailed={false}
+        onSearch={onSearch}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: `Aside ${SEARCH_LABEL}` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `plain ${SEARCH_LABEL}` })).toBeNull();
+    expect(screen.getAllByRole("button", { name: `oldgame ${SEARCH_LABEL}` }).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: `ms-playwright ${SEARCH_LABEL}` }));
+    expect(onSearch).toHaveBeenCalledTimes(1);
+    expect(onSearch.mock.calls[0][0].id).toBe(1);
+  });
+});
 
 describe("설치 흔적 없는 앱 데이터 section", () => {
   const leftovers = Array.from({ length: 250 }, (_, i) =>

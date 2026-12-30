@@ -28,7 +28,7 @@ export function Chip({ children }: { children: ReactNode }) {
 }
 
 /** The "판정" cell: badge and source on the first line, the reason under them (1C). */
-export function VerdictCell({ verdict, reason }: { verdict: Verdict; reason: string }) {
+export function VerdictCell({ verdict, reason, action }: { verdict: Verdict; reason: string; action?: ReactNode }) {
   const source = sourceLabel(verdict);
   return (
     <div className="min-w-0">
@@ -37,6 +37,7 @@ export function VerdictCell({ verdict, reason }: { verdict: Verdict; reason: str
         {source && <span className="text-[11px] text-fg-muted">{source}</span>}
       </div>
       <div className="mt-0.5 text-xs leading-snug text-fg-muted">{reason}</div>
+      {action}
     </div>
   );
 }

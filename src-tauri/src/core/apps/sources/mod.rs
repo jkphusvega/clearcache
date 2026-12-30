@@ -155,6 +155,25 @@ pub fn exe_base(path: &str) -> Option<String> {
     (!generic.iter().any(|g| lower.starts_with(g))).then(|| stem.to_string())
 }
 
+/// A launcher's own program (`steam.exe`, `upc.exe`): a game it installed points its uninstall
+/// command there, so the name and folder are the launcher's, not the game's.
+pub fn is_launcher(exe_base: &str) -> bool {
+    const LAUNCHERS: &[&str] = &[
+        "steam",
+        "upc",
+        "uplay",
+        "ubisoftconnect",
+        "eadesktop",
+        "origin",
+        "epicgameslauncher",
+        "battle.net",
+        "battle.net launcher",
+        "galaxyclient",
+        "goggalaxy",
+    ];
+    LAUNCHERS.contains(&exe_base.to_lowercase().as_str())
+}
+
 /// The program path at the start of a command line: `"C:\x y\a.exe" /S` or `C:\x y\a.exe /S`
 /// or `C:\x\a.exe,0` (an icon index). `None` when there is no `.exe` in it.
 pub fn command_program(cmd: &str) -> Option<String> {

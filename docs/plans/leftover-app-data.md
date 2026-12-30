@@ -160,7 +160,7 @@ M4 격리 ─ apps::inventory::collect ─ apps::link::recheck(고를 때 상태
 13. **스캔과 격리 사이의 재설치.** 격리 직전에 다시 모으고, "설치 흔적 없음"으로 골랐던 항목은 재확인에 실패하면 거부한다.
 14. **경로 다루기는 기존 규칙 그대로.** `\\?\` 읽기, `CanonPath`(NTFS 대소문자 규칙) 비교, 8.3 펼침, 끝 점·공백 처리. 이름 맞추기용 정규화를 경로 비교에 절대 쓰지 않는다.
 15. **보호가 이긴다.** 보호 사유, 동기화 루트, 리파스 포인트, 규칙 판정이 있는 폴더에는 표시를 달지 않는다. 이 기능은 S1~S12 어느 것도 약하게 만들지 않는다.
-16. **개인정보.** 설치된 앱 목록은 기기 밖으로 나가지 않는다. 스캔 기록에 앱 이름을 남기지 않고, M5 AI에는 상태만 보낸다.
+16. **개인정보.** 설치된 앱 목록은 기기 밖으로 나가지 않는다. 스캔 기록에 앱 이름을 남기지 않고, M5 AI에는 상태만 보낸다. 예외 하나(L8 뒤 소유자 요청): "판단 못함"·"설치 흔적 없음" 행의 [구글에서 검색]을 사용자가 누르면 그 폴더의 이름만 담긴 구글 검색 주소가 기본 브라우저로 열린다. 화면은 행 번호만 보내고 이름과 주소는 Rust가 만든다(`search_folder_name`, `core/apps/search.rs`). 경로와 설치 목록은 보내지 않는다.
 17. **자기 자신.** ClearCache의 데이터 폴더와 격리함은 후보에서 뺀다.
 18. **Unity·Unreal 엔진 자체.** `LocalLow\Unity`, `%LOCALAPPDATA%\UnrealEngine`처럼 엔진·편집기가 만드는 폴더는 게임 데이터가 아니다. `generic`/`skip`에 둔다.
 19. **런처 캐시.** Steam·Epic의 자체 캐시(`%LOCALAPPDATA%\Steam\htmlcache`, `EpicGamesLauncher\Saved\webcache`)는 이 기능이 아니라 규칙 DB가 다룰 일이다. 이 기능은 앱 단위 폴더만 본다.
@@ -350,6 +350,13 @@ screen (Vitest)
 | P-7(낮음) 계획 문구와 코드 | 위 문구를 코드에 맞췄고, 옮긴 항목의 기록에 고를 때 상태와 "재검사 통과"를 남긴다 |
 
 참고 1~6, 8은 결함이 아니라 그대로 둔다(감사 문서의 "참고"). 참고 5(단위 아래 행의 세이브 신호·재검사)는 P-2와 함께 고쳤다.
+
+## L8 중간 반영 (2026-12-31, 소유자 PC)
+
+- 소유자 PC: 핵심 목록 모두 ✓, "설치 흔적 없음" 0건(합격 기준 충족). 노트북 확인이 남음.
+- **`Steam App <id>` 키:** 제거 명령과 아이콘이 `steam.exe`를 가리켜, 게임 항목(Destiny 2)이 `steam`이라는 exe 이름과 Steam 폴더를 가져갔다. 그래서 `AppData\Local\Steam`이 "설치됨: 데스티니 가디언즈"로 나왔다. 이제 명령의 프로그램이 런처(`sources::is_launcher`: Steam, Ubisoft, EA, Origin, Epic, Battle.net, GOG Galaxy)이고 항목 자신이 그 런처가 아니면, 그 이름과 폴더를 버린다. `InstallLocation`은 그대로 쓴다. 테스트 `apps_uninstall_launcher_commands_stay_with_the_launcher`.
+- **Unreal 게임:** `TslGame`이 "설치됨: PUBG: BATTLEGROUNDS(Steam)"로 나옴(P-3이 동작함).
+- **화면:** 후보가 0개일 때 설치 목록 줄에 "설치 흔적 없는 앱 데이터 없음"을 쓴다(핵심 목록을 다 읽었을 때만). "판단 못함"·"설치 흔적 없음" 행에 [구글에서 검색 ↗](위 16번의 예외).
 
 ## GSTACK REVIEW REPORT
 

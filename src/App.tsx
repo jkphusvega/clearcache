@@ -462,6 +462,7 @@ function App() {
               selection={sel}
               onPress={press}
               onPressGroup={pressGroup}
+              onSearch={(n) => send("search_folder_name", { id: n.id })}
             />
           ) : (
             <div className="px-3 py-16 text-center text-sm text-fg-muted">

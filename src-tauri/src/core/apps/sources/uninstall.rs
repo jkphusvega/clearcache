@@ -1,8 +1,8 @@
 //! `...\CurrentVersion\Uninstall` in HKLM and HKCU, each in both registry views.
 
-use super::{command_program, exe_base, parent_dir, Misses, RawEntry, SourceOut};
+use super::{command_program, exe_base, is_launcher, parent_dir, Misses, RawEntry, SourceOut};
 use crate::core::apps::env::{expand, AppEnv, Hive, RegValue, VIEWS};
-use crate::core::apps::{AppSource, SourceState};
+use crate::core::apps::{names, AppSource, SourceState};
 
 pub const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -92,7 +92,16 @@ pub fn collect(env: &dyn AppEnv) -> SourceOut {
                         let Some(program) = command_program(&value) else {
                             continue;
                         };
-                        if let Some(base) = exe_base(&program) {
+                        let base = exe_base(&program);
+                        // `Steam App 1085660` uninstalls through steam.exe: not Destiny's name
+                        // or folder. The launcher's own entry keeps them.
+                        if base
+                            .as_deref()
+                            .is_some_and(|b| is_launcher(b) && !names::same_app(b, &e.name))
+                        {
+                            continue;
+                        }
+                        if let Some(base) = base {
                             e.exe_names.push(base);
                         }
                         if let Some(dir) = parent_dir(&program) {
@@ -223,6 +232,41 @@ mod tests {
             }
         }
         assert!(matches!(collect(&env).state, SourceState::Failed(_)));
+    }
+
+    /// L8: a Steam game's key pointed at steam.exe, so the Steam data folder read as the
+    /// game's ("설치됨: 데스티니 가디언즈").
+    #[test]
+    fn apps_uninstall_launcher_commands_stay_with_the_launcher() {
+        let mut env = FakeAppEnv::new();
+        let (lm, v) = (Hive::LocalMachine, RegView::Bits64);
+        let game = format!(r"{KEY}\Steam App 1085660");
+        env.value(lm, v, &game, "DisplayName", sz("Destiny 2"));
+        env.value(
+            lm,
+            v,
+            &game,
+            "InstallLocation",
+            sz(r"D:\Steam\steamapps\common\Destiny 2"),
+        );
+        env.value(
+            lm,
+            v,
+            &game,
+            "UninstallString",
+            sz(r#""D:\Steam\steam.exe" steam://uninstall/1085660"#),
+        );
+        env.value(lm, v, &game, "DisplayIcon", sz(r"D:\Steam\steam.exe"));
+        let steam = format!(r"{KEY}\Steam");
+        env.value(lm, v, &steam, "DisplayName", sz("Steam"));
+        env.value(lm, v, &steam, "DisplayIcon", sz(r"D:\Steam\steam.exe"));
+        let out = collect(&env);
+        let d = out.entries.iter().find(|e| e.name == "Destiny 2").unwrap();
+        assert!(d.exe_names.is_empty(), "{:?}", d.exe_names);
+        assert_eq!(d.dirs, [r"D:\Steam\steamapps\common\Destiny 2"]);
+        let s = out.entries.iter().find(|e| e.name == "Steam").unwrap();
+        assert_eq!(s.exe_names, ["steam"]);
+        assert_eq!(s.dirs, [r"D:\Steam"]);
     }
 
     #[test]

@@ -9,7 +9,7 @@ import type { Category, FlatNode, RuleGroup } from "../types";
 import { formatBytes, formatDate, formatExactBytes } from "../lib/format";
 import { sizeLabel, type SizeSel } from "../lib/sizeLabel";
 import { blockedText, reasonLine } from "../lib/grade";
-import { appLinkChip, appLinkLine, NO_TRACE_SECTION, noTraceRows, ONE_BY_ONE, vendorLine } from "../lib/apps";
+import { appLinkChip, appLinkLine, NO_TRACE_SECTION, noTraceRows, ONE_BY_ONE, SEARCH_LABEL, SEARCH_TIP, searchable, vendorLine } from "../lib/apps";
 import { boxState, EMPTY_SELECTION, groupBox, type BoxState, type SelectionIndex } from "../lib/selection";
 import { filteredRows, groupViews, visibleRows, type SortKey } from "../lib/sortTree";
 import { Chevron, CloudIcon, LinkIcon, LockIcon } from "./icons";
@@ -34,6 +34,8 @@ interface Props {
   /** A press on a row's box (not called for a disabled one). */
   onPress?: (node: FlatNode) => void;
   onPressGroup?: (groupId: number) => void;
+  /** "구글에서 검색" on a "판단 못함" or "설치 흔적 없음" row. */
+  onSearch?: (node: FlatNode) => void;
 }
 
 const SIZE_TONE: Record<string, string> = {
@@ -274,6 +276,7 @@ export function FolderTree({
   selection = EMPTY_SELECTION,
   onPress,
   onPressGroup,
+  onSearch,
 }: Props) {
   const rows = useMemo(
     () => (filter ? filteredRows(nodes, filter, sort) : visibleRows(nodes, expanded, sort)),
@@ -290,7 +293,23 @@ export function FolderTree({
 
   const verdictOf = (n: FlatNode) =>
     n.verdict ? (
-      <VerdictCell verdict={n.verdict} reason={n.app_link ? appLinkLine(n.app_link) : reasonLine(n.verdict, rulesFailed)} />
+      <VerdictCell
+        verdict={n.verdict}
+        reason={n.app_link ? appLinkLine(n.app_link) : reasonLine(n.verdict, rulesFailed)}
+        action={
+          onSearch && n.id >= 0 && searchable(n.app_link) ? (
+            <button
+              type="button"
+              title={SEARCH_TIP}
+              aria-label={`${n.name} ${SEARCH_LABEL}`}
+              onClick={() => onSearch(n)}
+              className={`mt-0.5 rounded text-xs text-fg-secondary underline hover:text-fg ${FOCUS}`}
+            >
+              {SEARCH_LABEL} ↗
+            </button>
+          ) : undefined
+        }
+      />
     ) : (
       <span className="text-fg-faint">—</span>
     );

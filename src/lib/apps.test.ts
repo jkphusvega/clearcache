@@ -71,6 +71,9 @@ describe("app data notes (M4b L6)", () => {
     expect(line).toContain("Ubisoft Connect 없음");
     expect(line).toContain("확인 못 한 런처: Battle.net");
     expect(line).toContain("설치 흔적 없는 앱 데이터 2개");
+    // None found says so; with a gap the check stopped, so it cannot say "없음".
+    expect(appsLine(summary())).toContain("설치 흔적 없는 앱 데이터 없음");
+    expect(appsLine(summary({ core_gap: "Steam: 읽지 못함" }))).not.toContain("앱 데이터 없음");
     // A core list missing from the summary is not "없음".
     expect(appsLine(summary({ sources: [] }))).toContain("레지스트리 실패");
     expect(coreGapLine(summary())).toBeNull();

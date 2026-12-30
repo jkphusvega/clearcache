@@ -45,6 +45,7 @@ pub fn run() {
             commands::clear_auto_selection,
             commands::clear_selection,
             commands::get_selection,
+            commands::search_folder_name,
             commands::quarantine_selected,
             commands::cancel_quarantine,
             commands::list_quarantine,

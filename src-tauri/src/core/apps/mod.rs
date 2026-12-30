@@ -14,6 +14,7 @@ pub mod env;
 pub mod inventory;
 pub mod link;
 pub mod names;
+pub mod search;
 pub mod sources;
 pub mod vdf;
 
