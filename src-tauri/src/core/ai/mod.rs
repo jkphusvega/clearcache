@@ -10,6 +10,9 @@
 //! [AI로 판정] ─ preview (request body, seq) ─ [보내기] ─ batches of 20 ─ checked replies ─ apply
 //! ```
 
+pub mod request;
+pub mod response;
+
 use crate::core::rules::{Action, Grade, VerdictSource};
 use crate::core::scan::tree::NodeKind;
 use crate::core::scan::GIB;
