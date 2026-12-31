@@ -357,12 +357,12 @@ screen (Vitest)
 
 - **인벤토리:** 1.3초, 항목 955개(설치 위치 있는 것 275개, 버린 경로 23개). 핵심 목록 모두 읽음, 시작 메뉴는 시간 초과로 일부.
 - **AppData 스캔:** 행 117 → 206(앱 주석 포함 3.4~4.5초). 설치됨 39, 설치 폴더 9, 판단 못함 19, 설치 흔적 없음 1.
-- **설치 흔적 없음 1건:** `LocalLow` 아래 한 게임(810 MB, 305일 안 바뀜). Steam 라이브러리, 스토어 앱, Uninstall 키 어디에도 없음을 따로 확인했다(지운 게임). 지금 쓰는 앱 아님: 합격 기준 충족. 앞선 두 빌드의 화면은 "없음"을 보였지만, `6ce969a` 빌드의 사용자 폴더 스캔은 "설치 흔적 없는 앱 데이터 1개 (772.9 MB)"와 그 구역을 보였다(화면은 1024 단위라 810 MB와 같은 크기). 앞선 화면과 다른 까닭은 재현하지 못했다.
-- **`Steam App <id>` 키:** `AppData\Local\Steam`이 Steam이 아니라 한 게임의 데이터로 나왔다. 키가 주는 것: `DisplayName`, `Publisher`, 빈 `InstallLocation`, `<Steam>\steam\games\<해시>.ico` 아이콘, `"<Steam>\steam.exe" steam://uninstall/<id>` 제거 명령. 64비트 보기에는 같은 이름의 빈 키도 있다. 세 가지를 고쳤다. (1) `Steam App <숫자>`·`Uplay Install <숫자>` 키 이름은 앱의 다른 이름(`tokens`)으로 쓰지 않는다(`launcher_key`; `steam`이 `steamapp` 안에 들어 있어 맞았다). (2) 그런 키에 `DisplayName`이 없으면 항목을 만들지 않는다(키 이름이 곧 앱 이름이 돼서 같은 일이 생겼다). (3) 제거 명령의 프로그램이 런처(`sources::is_launcher`: Steam, Ubisoft, EA, Origin, Epic, Battle.net, GOG Galaxy)이고 항목 자신이 그 런처가 아니면 그 exe 이름과 폴더를 버린다. 게임 자체는 Steam 소스(`appmanifest`)가 따로 찾는다. 테스트 `apps_uninstall_launcher_commands_stay_with_the_launcher`, 실측 테스트가 `Local\Steam`이 Steam으로 나오는지 본다. 처음엔 (3)만 고쳐 화면이 그대로였고, 다음엔 (1)까지 고쳤지만 빈 키가 남았다. 두 번 모두 실제 PC 확인으로 드러났다.
+- **설치 흔적 없음 1건:** `LocalLow` 아래 한 게임(810 MB, 305일 안 바뀜). Steam 라이브러리, 스토어 앱, Uninstall 키 어디에도 없음을 따로 확인했다(지운 게임). 지금 쓰는 앱 아님: 합격 기준 충족. 앞선 두 빌드의 화면은 "없음"을 보였지만, `6ce969a` 빌드의 사용자 폴더 스캔은 "설치 흔적 없는 앱 데이터 1개 (772.9 MB)"와 그 구역을 보였다(화면은 1024 단위라 810 MB와 같은 크기). 앞선 화면과 다른 까닭은 재현하지 못했다. **소유자 확인(2027-01-01): 더 하지 않는 게임이 맞다(소유자가 그 뒤 폴더를 지움). 이 PC는 합격.**
+- **`Steam App <id>` 키:** `AppData\Local\Steam`이 Steam이 아니라 한 게임의 데이터로 나왔다. 키가 주는 것: `DisplayName`, `Publisher`, 빈 `InstallLocation`, `<Steam>\steam\games\<해시>.ico` 아이콘, `"<Steam>\steam.exe" steam://uninstall/<id>` 제거 명령. 64비트 보기에는 같은 이름의 빈 키도 있다. 세 가지를 고쳤다. (1) `Steam App <숫자>`·`Uplay Install <숫자>` 키 이름은 앱의 다른 이름(`tokens`)으로 쓰지 않는다(`launcher_key`; `steam`이 `steamapp` 안에 들어 있어 맞았다). (2) 그런 키에 `DisplayName`이 없으면 항목을 만들지 않는다(키 이름이 곧 앱 이름이 돼서 같은 일이 생겼다). (3) 제거 명령의 프로그램이 런처(`sources::is_launcher`: Steam, Ubisoft, EA, Origin, Epic, Battle.net, GOG Galaxy)이고 항목 자신이 그 런처가 아니면 그 exe 이름과 폴더를 버린다. 게임 자체는 Steam 소스(`appmanifest`)가 따로 찾는다. 테스트 `apps_uninstall_launcher_commands_stay_with_the_launcher`, 실측 테스트가 `Local\Steam`이 Steam으로 나오는지 본다. 처음엔 (3)만 고쳐 화면이 그대로였고, 다음엔 (1)까지 고쳤지만 빈 키가 남았다. 두 번 모두 실제 PC 확인으로 드러났다. 고친 뒤 화면에서 `Local\Steam` 행이 "설치됨: Steam(레지스트리)"로 나옴을 소유자가 확인했다.
 - **Unreal 게임:** `%LOCALAPPDATA%\<프로젝트>` 폴더가 Steam 게임으로 "설치됨"(P-3이 동작함).
 - **화면:** 후보가 0개일 때 설치 목록 줄에 "설치 흔적 없는 앱 데이터 없음"을 쓴다(핵심 목록을 다 읽었을 때만). "판단 못함"·"설치 흔적 없음" 행에 [구글에서 검색 ↗](위 16번의 예외).
 - **메모리(사용자 폴더 스캔 뒤, debug 빌드):** 앱 프로세스 작업 메모리 64.9 MiB(최대 99.9 MiB, 전용 35.5 MiB). WebView2 프로세스 6개 합 373.4 MiB. 합계 약 449 MiB.
-- **남음:** 노트북.
+- **남음:** 노트북, "구글에서 검색" 눌러 브라우저가 열리는지.
 
 ## GSTACK REVIEW REPORT
 
