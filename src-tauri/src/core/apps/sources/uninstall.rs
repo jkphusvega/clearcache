@@ -78,6 +78,11 @@ pub fn collect(env: &dyn AppEnv) -> SourceOut {
                         Some(d)
                     }
                 });
+                // An empty `Steam App <id>` key (L8: one in the 64-bit view) would go by its
+                // key name, which says "steam". Nothing in it names the game.
+                if display.is_none() && launcher_key(&name) {
+                    continue;
+                }
                 let mut e = RawEntry::new(
                     AppSource::Uninstall,
                     display.clone().unwrap_or_else(|| name.clone()),
@@ -291,6 +296,8 @@ mod tests {
         assert!(!names::same_app("Steam", &d.name));
         let up = format!(r"{KEY}\Uplay Install 635");
         env.value(lm, v, &up, "DisplayName", sz("Some Game"));
+        // The same key, empty, in the other view: no entry named "Steam App 1085660".
+        env.key(lm, RegView::Bits32, &game);
         let other = format!(r"{KEY}\Steam App Helper");
         env.value(lm, v, &other, "DisplayName", sz("Helper"));
         let out2 = collect(&env);
@@ -304,6 +311,10 @@ mod tests {
         };
         assert!(tokens("Some Game").is_empty());
         assert_eq!(tokens("Helper"), ["Steam App Helper"], "not a launcher id");
+        assert!(out2
+            .entries
+            .iter()
+            .all(|e| !e.name.starts_with("Steam App 1")));
         assert_eq!(d.dirs, [r"D:\Steam\steamapps\common\Destiny 2"]);
         let s = out.entries.iter().find(|e| e.name == "Steam").unwrap();
         assert_eq!(s.exe_names, ["steam"]);

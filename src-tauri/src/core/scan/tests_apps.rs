@@ -423,4 +423,18 @@ fn apps_live_scan_counts() {
         count(|l| matches!(l, AppLink::Unknown { .. })),
         apps.core_gap.is_some(),
     );
+    // L8: the Steam client's own data folder is Steam's, not a game's (`Steam App <id>` keys).
+    let steam = target.join(r"Local\Steam");
+    if let Some(n) = with
+        .nodes
+        .iter()
+        .find(|n| std::path::Path::new(&n.path) == steam)
+    {
+        println!("Local\\Steam: {:?}", n.app_link);
+        if let Some(AppLink::Installed { name, .. } | AppLink::InstallDir { name, .. }) =
+            &n.app_link
+        {
+            assert_eq!(crate::core::apps::names::normalize(name), "steam", "{name}");
+        }
+    }
 }
