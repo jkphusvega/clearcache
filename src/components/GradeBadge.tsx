@@ -1,7 +1,7 @@
 // Grade badge and small chip (design review 4A). Every badge and chip carries words, so the
 // meaning never rests on colour alone.
 import type { ReactNode } from "react";
-import type { Verdict } from "../types";
+import type { AiNote, Verdict } from "../types";
 import { badgeFor, sourceLabel, type BadgeKind } from "../lib/grade";
 import { LockIcon } from "./icons";
 
@@ -28,8 +28,19 @@ export function Chip({ children }: { children: ReactNode }) {
 }
 
 /** The "판정" cell: badge and source on the first line, the reason under them (1C). */
-export function VerdictCell({ verdict, reason, action }: { verdict: Verdict; reason: string; action?: ReactNode }) {
-  const source = sourceLabel(verdict);
+export function VerdictCell({
+  verdict,
+  reason,
+  action,
+  ai,
+}: {
+  verdict: Verdict;
+  reason: string;
+  action?: ReactNode;
+  /** An AI verdict's note (M5): the source says "AI" or "AI(기록, N일 전)". */
+  ai?: AiNote;
+}) {
+  const source = sourceLabel(verdict, ai);
   return (
     <div className="min-w-0">
       <div className="flex items-center gap-1.5">

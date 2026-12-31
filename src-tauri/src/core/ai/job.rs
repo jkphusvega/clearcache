@@ -233,9 +233,13 @@ pub fn run(
                         let mut r = session.result.lock().unwrap();
                         r.as_mut()
                             .filter(|r| r.summary.generation == generation)
-                            .map(|r| (apply(r, &answers), r.summary.categories.clone()))
+                            .map(|r| {
+                                let updates = apply(r, &answers);
+                                let left = candidates(r).len() as u32;
+                                (updates, r.summary.categories.clone(), left)
+                            })
                     };
-                    if let Some((updates, categories)) = applied {
+                    if let Some((updates, categories, ai_candidates)) = applied {
                         out.judged += updates.len() as u32;
                         if !updates.is_empty() {
                             session.emit(
@@ -243,6 +247,7 @@ pub fn run(
                                 EventBody::Verdicts {
                                     updates,
                                     categories,
+                                    ai_candidates,
                                 },
                             );
                         }

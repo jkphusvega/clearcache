@@ -120,6 +120,8 @@ export function warningFor(node: FlatNode, nodes: readonly FlatNode[] = []): War
   const v = node.verdict;
   if (!v) return "none";
   if (v.grade === "user_data" && v.source === "safety") return "strong";
+  // The AI can be wrong whatever it says, "안전" included (M5 E2).
+  if (v.source === "ai") return "normal";
   if (v.grade === "user_data" || v.grade === "unknown") return "normal";
   return "none";
 }

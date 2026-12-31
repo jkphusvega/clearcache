@@ -328,7 +328,10 @@ pub fn get_selection(session: State<'_, Arc<ScanSession>>) -> Option<ShownSelect
 
 #[tauri::command]
 pub fn get_scan_result(session: State<'_, Arc<ScanSession>>) -> Option<ScanResult> {
-    session.result()
+    session.result().map(|mut r| {
+        r.summary.ai_candidates = ai::candidates(&r).len() as u32;
+        r
+    })
 }
 
 // ----- M4: quarantine, restore, purge -----

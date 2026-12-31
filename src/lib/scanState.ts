@@ -5,10 +5,22 @@
 
 import type { AccountingState, ScanEvent, ScanResult } from "../types";
 
-export type ResultEvent = Exclude<ScanEvent, { kind: "progress" } | { kind: "selection" }>;
+export type ResultEvent = Exclude<
+  ScanEvent,
+  { kind: "progress" } | { kind: "selection" } | { kind: "ai_progress" } | { kind: "ai_done" }
+>;
 
 export function applyEvent(result: ScanResult, e: ResultEvent): ScanResult {
   if (e.generation !== result.summary.generation) return result;
+  if (e.kind === "verdicts") {
+    // AI verdicts (M5): the rows' new verdict and column, and the strip after them.
+    const nodes = result.nodes.slice();
+    for (const u of e.updates) {
+      const n = nodes[u.id];
+      if (n) nodes[u.id] = { ...n, verdict: u.verdict, category: u.category, ai: u.ai };
+    }
+    return { ...result, nodes, summary: { ...result.summary, categories: e.categories, ai_candidates: e.ai_candidates } };
+  }
   if (e.kind === "accounting") {
     const nodes = result.nodes.slice();
     const n = nodes[e.node_id];

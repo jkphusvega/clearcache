@@ -18,6 +18,7 @@ import { reasonLine } from "../lib/grade";
 import { appLinkLine, noteAbove, PLAYER_PREFS_HINT, SAVE_HINT, saveText, vendorDetail, vendorSaveText } from "../lib/apps";
 import { alwaysAsks } from "../lib/selection";
 import { RESTORABLE_LINE } from "../lib/quarantine";
+import { AI_WARNING_LINE, aiSourceLabel } from "../lib/ai";
 import { Dialog, PRIMARY, SECONDARY } from "./Dialog";
 
 interface Props {
@@ -51,7 +52,9 @@ export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfi
           ? "설치 흔적을 찾지 못한 앱 데이터입니다"
           : vendor
             ? "여러 앱의 데이터가 든 회사 폴더입니다"
-            : kind === "strong" || v?.grade === "user_data"
+            : v?.source === "ai"
+              ? "AI가 판정한 폴더입니다"
+              : kind === "strong" || v?.grade === "user_data"
               ? "사용자 데이터로 판정된 폴더입니다"
               : "ClearCache가 판단하지 못한 폴더입니다";
   const aboveName = above?.path.split("\\").pop();
@@ -94,7 +97,20 @@ export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfi
         <dd className="tabular-nums text-fg-body">{formatDate(node.last_modified)}</dd>
         <dt className="text-fg-muted">근거</dt>
         <dd className="text-fg-body">{reason}</dd>
+        {v?.source === "ai" && (
+          <>
+            <dt className="text-fg-muted">판정</dt>
+            <dd className="text-fg-body">{aiSourceLabel(node.ai)}</dd>
+            {node.ai?.restore_hint && (
+              <>
+                <dt className="text-fg-muted">복구 방법</dt>
+                <dd className="text-fg-body">{node.ai.restore_hint}</dd>
+              </>
+            )}
+          </>
+        )}
       </dl>
+      {v?.source === "ai" && <p className="mt-3 text-xs font-medium text-warn-fg">{AI_WARNING_LINE}</p>}
       {(link || vendor) && saves == null && <p className="mt-3 text-xs text-fg-secondary">{SAVE_HINT}</p>}
       {noTrace && <p className="mt-2 text-xs text-fg-secondary">{PLAYER_PREFS_HINT}</p>}
       <p className="mt-3 text-xs text-fg-secondary">

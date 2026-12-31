@@ -6,6 +6,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, makeChannel } from "./lib/backend";
 import type {
+  AiPreview,
+  AiStatus,
   Category,
   EntryView,
   FlatNode,
@@ -38,6 +40,8 @@ import { asRestoreError, purgeOutcomeText, quarantineButton, quarantineTabText, 
 import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
 import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
+import { AiBar, AiPreviewDialog, AiSettings } from "./components/AiPanels";
+import { aiButton, aiDoneText, aiProgressText } from "./lib/ai";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
 
@@ -78,6 +82,12 @@ function App() {
   const [outcome, setOutcome] = useState<{ text: string; lines: string[]; error: boolean } | null>(null);
   // The 7-day notice is shown until the quarantine screen has been opened once.
   const [seenOld, setSeenOld] = useState(false);
+  // M5: the key's state, the settings dialog, the preview shown, the run's progress, its outcome.
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [aiPreview, setAiPreview] = useState<AiPreview | null>(null);
+  const [aiRun, setAiRun] = useState<{ done: number; total: number } | null>(null);
+  const [aiLine, setAiLine] = useState<{ text: string; error: boolean } | null>(null);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
   // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
@@ -89,6 +99,16 @@ function App() {
       .then((o) => setOverview(o ?? null))
       .catch((e) => setError(String(e)));
   }, []);
+
+  const refreshAi = useCallback(() => {
+    invoke<AiStatus>("ai_status")
+      .then((s) => setAiStatus(s ?? null))
+      .catch(() => setAiStatus(null));
+  }, []);
+
+  useEffect(() => {
+    refreshAi();
+  }, [refreshAi]);
 
   useEffect(() => {
     invoke<ScanTarget[]>("list_scan_targets")
@@ -110,6 +130,16 @@ function App() {
       // Views are sent after Rust's lock is released, so they can arrive out of order; keep
       // the newest scan's highest `seq` (audit M-2).
       setSelection((prev) => takeView(prev, { generation, view }));
+      return;
+    }
+    // The AI run (M5): only the scan on screen's.
+    if (e.kind === "ai_progress" || e.kind === "ai_done") {
+      if (e.generation !== shownGen.current) return;
+      if (e.kind === "ai_progress") setAiRun({ done: e.done, total: e.total });
+      else {
+        setAiRun(null);
+        setAiLine({ text: aiDoneText(e), error: e.error != null });
+      }
       return;
     }
     if (pending.current) {
@@ -136,6 +166,9 @@ function App() {
     setSkipNormal(false);
     setRefusal(null);
     setMoved(null);
+    setAiPreview(null);
+    setAiRun(null);
+    setAiLine(null);
     setPhase("walking");
     pending.current = [];
     const channel = makeChannel<ScanEvent>();
@@ -291,6 +324,31 @@ function App() {
     }
   };
 
+  // ----- M5 -----
+
+  const openAiPreview = async () => {
+    setAiLine(null);
+    try {
+      const p = await invoke<AiPreview>("ai_preview", { generation });
+      if (p) setAiPreview(p);
+    } catch (e) {
+      setAiLine({ text: String(e), error: true });
+    }
+  };
+
+  const sendAi = async () => {
+    const p = aiPreview;
+    setAiPreview(null);
+    if (!p) return;
+    setAiRun({ done: 0, total: p.batches });
+    try {
+      await invoke("run_ai", { generation, seq: p.seq });
+    } catch (e) {
+      setAiRun(null);
+      setAiLine({ text: String(e), error: true });
+    }
+  };
+
   const openQuarantine = () => {
     setView("quarantine");
     setSeenOld(true);
@@ -317,6 +375,10 @@ function App() {
   const moveButton = quarantineButton(sel.total, readOnly, blockedLine, job != null);
   const movedCount = sel.total.selected;
   const showOld = !seenOld && overview != null && overview.old_count > 0;
+  const aiCandidates = result?.summary.ai_candidates ?? 0;
+  const aiBusy = walking ? "스캔 중입니다" : job != null ? "격리 작업 중입니다" : null;
+  const aiBtn = aiButton(aiStatus, aiCandidates, aiBusy);
+  const showAiBar = result != null && (aiCandidates > 0 || aiRun != null || aiLine != null);
 
   return (
     <div className="flex h-screen flex-col bg-canvas text-fg">
@@ -341,6 +403,16 @@ function App() {
               </button>
             ))}
           </nav>
+          <button
+            type="button"
+            onClick={() => {
+              refreshAi();
+              setSettings(true);
+            }}
+            className="rounded-md border border-line-control px-3 py-1 text-sm text-fg-secondary hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+          >
+            설정
+          </button>
         </div>
         {view === "scan" && <div className="flex min-w-0 items-center gap-3">
           <TargetPicker targets={targets} selected={selected} disabled={walking} onSelect={setSelected} />
@@ -446,6 +518,15 @@ function App() {
         {result?.summary.sync_root_detection.all_failed && <Notice>{SYNC_FAILED_LINE}</Notice>}
         {result?.summary.apps && <AppsLine apps={result.summary.apps} />}
         {refusal && <Notice>{refusal}</Notice>}
+        {showAiBar && (
+          <AiBar
+            button={aiBtn}
+            progress={aiRun ? aiProgressText(aiRun.done, aiRun.total) : null}
+            line={aiLine}
+            onStart={openAiPreview}
+            onCancel={() => invoke("cancel_ai")}
+          />
+        )}
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-line bg-surface">
           {result ? (
             <FolderTree
@@ -511,6 +592,27 @@ function App() {
           onPick={() => restore(elsewhere.entry, "pick_location")}
         />
       )}
+      {settings && (
+        <AiSettings
+          status={aiStatus}
+          onSave={async () => {
+            try {
+              return await invoke<boolean>("save_api_key_from_clipboard");
+            } finally {
+              refreshAi();
+            }
+          }}
+          onDelete={async () => {
+            try {
+              await invoke("delete_api_key");
+            } finally {
+              refreshAi();
+            }
+          }}
+          onClose={() => setSettings(false)}
+        />
+      )}
+      {aiPreview && <AiPreviewDialog preview={aiPreview} onCancel={() => setAiPreview(null)} onSend={sendAi} />}
       {modal && result && (
         <WarningModal
           node={modal.node}

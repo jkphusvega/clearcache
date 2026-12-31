@@ -295,6 +295,7 @@ export function FolderTree({
     n.verdict ? (
       <VerdictCell
         verdict={n.verdict}
+        ai={n.ai}
         reason={n.app_link ? appLinkLine(n.app_link) : reasonLine(n.verdict, rulesFailed)}
         action={
           onSearch && n.id >= 0 && searchable(n.app_link) ? (

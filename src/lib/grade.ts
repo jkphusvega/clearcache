@@ -1,7 +1,8 @@
 // Words and badge styles for verdicts, columns and selection blocks. Mapping only: the grade,
 // the column and whether a row can be picked all come from Rust (eng review D15).
 
-import type { Action, Blocked, Category, Grade, Protection, Reason, Verdict } from "../types";
+import type { Action, AiNote, Blocked, Category, Grade, Protection, Reason, Verdict } from "../types";
+import { aiSourceLabel } from "./ai";
 
 export type BadgeKind = "safe" | "likely_safe" | "unknown" | "user_data" | "protected";
 
@@ -23,9 +24,10 @@ export function badgeFor(v: Verdict): Badge {
   return { kind: v.grade, label: GRADE_LABEL[v.grade] };
 }
 
-export function sourceLabel(v: Verdict): string | null {
+export function sourceLabel(v: Verdict, ai?: AiNote): string | null {
   if (v.source === "safety") return "안전규칙";
   if (v.source === "rule") return "규칙";
+  if (v.source === "ai") return aiSourceLabel(ai);
   return null;
 }
 

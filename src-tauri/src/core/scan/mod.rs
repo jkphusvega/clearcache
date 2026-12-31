@@ -180,6 +180,14 @@ pub struct ScanSummary {
     /// `None`: the scan reaches no app data base folder (eng review A2) or the data failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apps: Option<AppsSummary>,
+    /// How many rows [AI로 판정] would send now (M5 D6). Set when the result is handed to the
+    /// screen; 0 (not sent) elsewhere.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ai_candidates: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -495,6 +503,7 @@ pub fn walk_phase(
     let root = &nodes[0];
     let total = root.logical_bytes.unwrap_or(0);
     let summary = ScanSummary {
+        ai_candidates: 0,
         generation: 0,
         target_id: cfg.target_id.clone(),
         target_kind: cfg.kind,

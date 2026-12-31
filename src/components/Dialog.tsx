@@ -11,6 +11,8 @@ interface Props {
   initialFocus: RefObject<HTMLElement | null>;
   onCancel: () => void;
   children: ReactNode;
+  /** A table inside (the AI preview): a wider box. */
+  wide?: boolean;
 }
 
 export const BUTTON =
@@ -18,7 +20,7 @@ export const BUTTON =
 export const PRIMARY = `${BUTTON} bg-primary text-fg-on-primary hover:bg-primary-hover disabled:bg-primary-disabled`;
 export const SECONDARY = `${BUTTON} border border-line-control bg-surface text-fg-body hover:bg-control-hover disabled:text-fg-faint`;
 
-export function Dialog({ title, banner, initialFocus, onCancel, children }: Props) {
+export function Dialog({ title, banner, initialFocus, onCancel, children, wide }: Props) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   // The latest handler, so the effect below runs once per opening.
@@ -67,7 +69,7 @@ export function Dialog({ title, banner, initialFocus, onCancel, children }: Prop
         aria-modal="true"
         aria-labelledby={titleId}
         onKeyDown={onKeyDown}
-        className="flex max-h-full w-full max-w-lg flex-col rounded-lg border border-line bg-surface p-5 text-sm text-fg shadow-lg"
+        className={`flex max-h-full w-full ${wide ? "max-w-4xl" : "max-w-lg"} flex-col rounded-lg border border-line bg-surface p-5 text-sm text-fg shadow-lg`}
       >
         {banner && (
           <p className="mb-2 rounded border border-warn-border bg-warn-bg px-2.5 py-1.5 text-xs font-medium text-warn-fg">{banner}</p>

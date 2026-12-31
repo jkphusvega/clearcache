@@ -26,7 +26,7 @@ export interface ExtBytes {
 
 export type Grade = "safe" | "likely_safe" | "user_data" | "unknown";
 export type Action = "quarantine" | "official_tool" | "uninstall_app" | "explain_only";
-export type VerdictSource = "safety" | "rule" | "none";
+export type VerdictSource = "safety" | "rule" | "none" | "ai";
 export type Category = "clean_now" | "needs_review" | "official_tool" | "uninstall_app" | "do_not_touch";
 export type NodeKind = "folder" | "file" | "rest" | "virtual";
 
@@ -161,6 +161,8 @@ export interface FlatNode {
   app_link?: AppLink;
   /** A vendor folder's count of its products' notes (M4b). */
   app_vendor?: VendorSummary;
+  /** What the AI said besides the verdict (M5). Absent on every row it did not judge. */
+  ai?: AiNote;
 }
 
 // ----- M4b: leftover app data (Rust `core/apps`) -----
@@ -264,6 +266,8 @@ export interface ScanSummary {
   threshold_bytes: number;
   /** Absent when the scan reaches no app data folder (M4b). */
   apps?: AppsSummary;
+  /** Rows [AI로 판정] would send now (M5 D6); absent when none. */
+  ai_candidates?: number;
 }
 
 export interface Skipped {
@@ -367,7 +371,60 @@ export type ScanEvent = { generation: number } & (
   | ({ kind: "accounting" } & AccountingUpdate)
   | { kind: "accounting_done"; completed: boolean; accounting_ms: number }
   | ({ kind: "selection" } & SelectionView)
+  | { kind: "verdicts"; updates: VerdictUpdate[]; categories: CategoryTotal[]; ai_candidates: number }
+  | { kind: "ai_progress"; done: number; total: number }
+  | ({ kind: "ai_done" } & AiDone)
 );
+
+// ----- M5: AI classifier (Rust `core/ai`) -----
+
+export interface AiNote {
+  name: string;
+  restore_hint: string;
+  confidence: number;
+  /** Whole days since the verdict, when it came from the cache ("AI(기록, N일 전)"). */
+  cached_days?: number;
+}
+
+export interface VerdictUpdate {
+  id: number;
+  verdict: Verdict;
+  category: Category | null;
+  ai: AiNote;
+}
+
+/** One folder as the AI sees it: exactly what is sent (D7, D8). */
+export interface AiItem {
+  id: string;
+  path: string;
+  size_bytes: number;
+  files: number;
+  top_exts: { ext: string; percent: number }[];
+  /** YYYY-MM-DD, or empty. */
+  last_modified: string;
+  subfolders: string[];
+}
+
+export interface AiPreview {
+  seq: number;
+  model: string;
+  items: AiItem[];
+  batches: number;
+}
+
+export interface AiStatus {
+  has_key: boolean;
+  model: string;
+  key_unreadable: boolean;
+}
+
+export interface AiDone {
+  judged: number;
+  missing: number;
+  unreadable: number;
+  /** Why the run stopped early, one fixed line. */
+  error: string | null;
+}
 
 // ----- M4: quarantine, restore, purge (Rust `core/quarantine`, `commands.rs`) -----
 

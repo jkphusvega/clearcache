@@ -33,6 +33,8 @@ pub enum EventBody {
     Verdicts {
         updates: Vec<VerdictUpdate>,
         categories: Vec<CategoryTotal>,
+        /// Rows [AI로 판정] would still send.
+        ai_candidates: u32,
     },
     /// One more AI batch is in (D12): "AI 판정 중 (done/total)".
     AiProgress {
