@@ -117,6 +117,10 @@ pub struct FlatNode {
     /// A vendor folder's count of its products' notes (M4b).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_vendor: Option<VendorSummary>,
+    /// Largest folders directly inside (1 GiB folders only). Rust keeps them for the AI
+    /// request; the screen sees them only in the preview (M5 D7, D8).
+    #[serde(skip)]
+    pub top_dirs: Vec<String>,
 }
 
 /// The installed-app check behind the notes, for the line above the table (M4b). Stays on the
@@ -856,6 +860,7 @@ fn flatten(
         repo_inside: None,
         app_link: None,
         app_vendor: None,
+        top_dirs: n.top_dirs,
     });
     n.children.sort_by(|a, b| {
         b.logical

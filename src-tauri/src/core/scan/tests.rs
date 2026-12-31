@@ -2730,3 +2730,26 @@ mod m4_t3 {
         assert_eq!(other(&r), before + nm.tree_bytes);
     }
 }
+
+/// M5 D7: a folder of 1 GiB or more keeps the names of its ten largest folders, small ones
+/// included; a smaller folder keeps none.
+#[test]
+fn m5_top_dirs_for_big_folders_only() {
+    let fx = fixture();
+    let root = fx.path();
+    crate::core::testzone::sparse_file(&root.join(r"big\huge\x.bin"), GIB);
+    for i in 1..=11usize {
+        write_file(
+            &root.join("big").join(format!("d{i:02}")).join("f.bin"),
+            2000 + i * 10,
+        );
+    }
+    write_file(&root.join(r"small\a\f.bin"), 3000);
+    let (r, _) = walk_only(&cfg(root));
+    let big = node(&r, "big");
+    let want: Vec<String> = std::iter::once("huge".to_string())
+        .chain((3..=11).rev().map(|i| format!("d{i:02}")))
+        .collect();
+    assert_eq!(big.top_dirs, want);
+    assert!(node(&r, "small").top_dirs.is_empty());
+}

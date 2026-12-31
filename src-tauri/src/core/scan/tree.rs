@@ -696,6 +696,7 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
         repo_inside: None,
         app_link: None,
         app_vendor: None,
+        top_dirs: Vec::new(),
     }
 }
 

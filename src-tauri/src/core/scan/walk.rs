@@ -99,7 +99,13 @@ pub struct TreeNode {
     pub direct_dirs: u32,
     /// A candidate place of `min_bytes` or more lies below, so this node stays (M4b).
     pub keeps_app_node: bool,
+    /// Names of the largest folders directly inside, largest first (at most `TOP_DIRS`). Only
+    /// for folders of 1 GiB or more: the AI summary sends them (M5 D7).
+    pub top_dirs: Vec<String>,
 }
+
+/// How many folder names the AI summary keeps (SPEC 3: "하위 폴더 이름 상위 10개").
+pub const TOP_DIRS: usize = 10;
 
 /// Executable files: a folder holding one may be the app itself, not its data.
 pub const EXE_EXTS: &[&str] = &[".exe", ".dll", ".sys", ".msi"];
@@ -709,6 +715,9 @@ fn walk_dir(
             *node.exts.entry(k.clone()).or_default() += v;
         }
     }
+    if logical >= GIB {
+        node.top_dirs = top_dirs(&children);
+    }
     let threshold = sh.cfg.threshold;
     if above.stopped || node.stop.is_some() {
         // Inside a stopping rule folder: sizes and facts only, no nodes (D9).
@@ -776,6 +785,21 @@ fn app_keep(sh: &Shared, c: &TreeNode) -> bool {
     sh.cfg.apps.as_deref().is_some_and(|a| {
         matches!(c.app_level, Some(1 | 2)) && c.logical.unwrap_or(0) >= a.min_bytes
     })
+}
+
+/// The names of the largest folders directly inside, small ones included (M5 D7).
+fn top_dirs(children: &[TreeNode]) -> Vec<String> {
+    let mut v: Vec<&TreeNode> = children.iter().filter(|c| !c.is_file).collect();
+    v.sort_by(|a, b| {
+        b.logical
+            .unwrap_or(0)
+            .cmp(&a.logical.unwrap_or(0))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    v.into_iter()
+        .take(TOP_DIRS)
+        .map(|c| c.name.clone())
+        .collect()
 }
 
 fn trim_exts(exts: &mut HashMap<String, u64>, keep: usize) {

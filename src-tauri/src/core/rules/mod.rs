@@ -54,6 +54,8 @@ pub enum VerdictSource {
     Safety,
     Rule,
     None,
+    /// The AI judged a folder no rule knew (M5). Never checked by default; always asks.
+    Ai,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
