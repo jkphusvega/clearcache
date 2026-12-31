@@ -9,11 +9,15 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::core::accounting::Win32Opener;
+use crate::core::ai::cache::Cache;
 use crate::core::ai::client::UreqTransport;
+use crate::core::ai::job::{self, AiPreview};
 use crate::core::ai::key::{self, CredStore, KeyStore, SystemClipboard};
-use crate::core::ai::request::MODEL;
+use crate::core::ai::request::{self, MODEL};
+use crate::core::ai::{self as ai};
 use crate::core::apps::search;
 use crate::core::events::{EventBody, EventSink, ScanEvent};
+use crate::core::paths;
 use crate::core::quarantine::purge::{self, PurgeReport};
 use crate::core::quarantine::restore::{self, DialogPicker, How, RestoreError, Restored};
 use crate::core::quarantine::{self, Env, ItemResult, Overview, Request};
@@ -88,11 +92,21 @@ async fn run_scan(
             let _reporter = Reporter::start(progress.clone(), sink.clone());
             scan::walk_phase(&cfg, &sync, &progress)
         };
-        let Some((result, plan)) = walked else {
+        let Some((mut result, plan)) = walked else {
             return Err("cancelled".to_string());
         };
         // With the roots the walk found by their markers (M4 T0).
         let sync = result.summary.sync_root_detection.clone();
+        // Verdicts the AI made before for these folders, nothing sent (M5 D11). Only when the
+        // cache file exists: a user who never ran the AI gets no file.
+        if let Some(p) = ai::cache::default_path().filter(|p| p.exists()) {
+            let now = quarantine::store::now_unix();
+            if !ai::candidates(&result).is_empty() {
+                if let Some(c) = Cache::open(&p, now) {
+                    ai::apply_cached(&mut result, &c, now);
+                }
+            }
+        }
         let mut summary = result.summary.clone();
         summary.generation = generation;
         let needs_accounting = summary.accounting_status == PhaseStatus::Running;
@@ -247,6 +261,64 @@ pub async fn save_api_key_from_clipboard() -> Result<bool, String> {
 #[tauri::command]
 pub fn delete_api_key() -> Result<(), String> {
     CredStore.delete()
+}
+
+/// [AI로 판정] (M5 D8): what would be sent for this scan, under a new number. Nothing leaves
+/// the device here.
+#[tauri::command]
+pub fn ai_preview(
+    generation: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<AiPreview, String> {
+    let user = request::user_name(paths::lookup("USERPROFILE").as_deref());
+    job::preview(session.inner(), generation, user.as_deref())
+}
+
+/// [보내기] on preview `seq`: sends exactly that preview, batch by batch, in the background;
+/// the answers come as `Verdicts` events and the end as `AiDone`.
+#[tauri::command]
+pub fn run_ai(
+    generation: u64,
+    seq: u64,
+    session: State<'_, Arc<ScanSession>>,
+) -> Result<(), String> {
+    let key = match CredStore.read() {
+        Ok(Some(k)) => k,
+        Ok(None) => return Err("설정에서 API 키를 저장하세요.".into()),
+        Err(_) => return Err("저장된 API 키를 읽지 못했습니다. 설정에서 다시 저장하세요.".into()),
+    };
+    let claim = job::claim(session.inner(), generation, seq)?;
+    std::thread::spawn(move || {
+        let token = claim.token();
+        let wait = move |d: Duration| {
+            let until = Instant::now() + d;
+            while Instant::now() < until {
+                if token.is_cancelled() {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            !token.is_cancelled()
+        };
+        let now = quarantine::store::now_unix();
+        let cache = ai::cache::default_path().and_then(|p| Cache::open(&p, now));
+        let done = job::run(
+            claim,
+            &UreqTransport::default(),
+            &key,
+            cache.as_ref(),
+            &wait,
+            now,
+        );
+        scan::append_log_line(&job::log_line(&done, now.max(0) as u64));
+    });
+    Ok(())
+}
+
+/// [취소] of the AI run.
+#[tauri::command]
+pub fn cancel_ai(session: State<'_, Arc<ScanSession>>) {
+    job::cancel(session.inner());
 }
 
 #[tauri::command]
@@ -600,6 +672,9 @@ mod tests {
         ("ai_status", &[]),
         ("save_api_key_from_clipboard", &[]),
         ("delete_api_key", &[]),
+        ("ai_preview", &["generation: u64"]),
+        ("run_ai", &["generation: u64", "seq: u64"]),
+        ("cancel_ai", &[]),
         ("get_selection", &[]),
         ("get_scan_result", &[]),
         (

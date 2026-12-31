@@ -121,6 +121,9 @@ pub struct FlatNode {
     /// request; the screen sees them only in the preview (M5 D7, D8).
     #[serde(skip)]
     pub top_dirs: Vec<String>,
+    /// What the AI said besides the verdict (M5 D10). `None` for every row it did not judge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<crate::core::ai::AiNote>,
 }
 
 /// The installed-app check behind the notes, for the line above the table (M4b). Stays on the
@@ -861,6 +864,7 @@ fn flatten(
         app_link: None,
         app_vendor: None,
         top_dirs: n.top_dirs,
+        ai: None,
     });
     n.children.sort_by(|a, b| {
         b.logical
@@ -932,6 +936,15 @@ fn plan_accounting(
 
 /// One line per scan in `%LOCALAPPDATA%\ClearCache\logs\scan.log`.
 pub fn append_scan_log(s: &ScanSummary) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    append_log_line(&scan_log_line(s, ts));
+}
+
+/// Appends one line to `%LOCALAPPDATA%\ClearCache\logs\scan.log`; a failure is ignored.
+pub fn append_log_line(line: &str) {
     use std::io::Write;
     let Some(dir) = paths::lookup("LOCALAPPDATA").map(|p| p.join("ClearCache").join("logs")) else {
         return;
@@ -939,11 +952,6 @@ pub fn append_scan_log(s: &ScanSummary) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let line = scan_log_line(s, ts);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

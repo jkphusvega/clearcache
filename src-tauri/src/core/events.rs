@@ -5,7 +5,10 @@
 use serde::Serialize;
 
 use super::accounting::AccountingUpdate;
+use super::ai::job::AiDone;
+use super::ai::VerdictUpdate;
 use super::scan::progress::ScanProgress;
+use super::scan::tree::CategoryTotal;
 use super::selection::SelectionView;
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +29,18 @@ pub enum EventBody {
     },
     /// The whole selection after every change: rows, queue positions, groups, total (T11).
     Selection(SelectionView),
+    /// Rows the AI judged, and the strip's totals after them (M5 D10, E3, E10).
+    Verdicts {
+        updates: Vec<VerdictUpdate>,
+        categories: Vec<CategoryTotal>,
+    },
+    /// One more AI batch is in (D12): "AI 판정 중 (done/total)".
+    AiProgress {
+        done: usize,
+        total: usize,
+    },
+    /// The AI run ended: how it went, and why it stopped if it did.
+    AiDone(AiDone),
 }
 
 /// Where events go: the Tauri channel of the scan that started them. Kept by the session so

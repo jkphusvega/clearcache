@@ -12,11 +12,15 @@
 
 pub mod cache;
 pub mod client;
+pub mod job;
 pub mod key;
 pub mod request;
 pub mod response;
 
-use crate::core::rules::{Action, Grade, VerdictSource};
+use serde::Serialize;
+
+use self::response::Answer;
+use crate::core::rules::{Action, Category, Grade, Verdict, VerdictSource};
 use crate::core::scan::tree::NodeKind;
 use crate::core::scan::GIB;
 use crate::core::scan::{FlatNode, ScanResult};
@@ -47,13 +51,140 @@ pub fn candidate(n: &FlatNode) -> bool {
         && n.app_vendor.is_none()
 }
 
-/// The ids of the rows the AI may judge, in the table's order.
+/// The ids of the rows the AI may judge, in the table's order. A row inside an app data
+/// candidate is that app's data too, so it stays "모름" (M4b).
 pub fn candidates(r: &ScanResult) -> Vec<u32> {
+    let below = below_app(r);
     r.nodes
         .iter()
-        .filter(|n| candidate(n))
+        .filter(|n| candidate(n) && !below[n.id as usize])
         .map(|n| n.id)
         .collect()
+}
+
+/// For each row: some folder above it carries an app data note. Parents come before their
+/// rows in the list (tidy's order).
+fn below_app(r: &ScanResult) -> Vec<bool> {
+    let mut below = vec![false; r.nodes.len()];
+    for n in &r.nodes {
+        if let Some(p) = n.parent_id.and_then(|p| r.nodes.get(p as usize)) {
+            below[n.id as usize] =
+                below[p.id as usize] || p.app_link.is_some() || p.app_vendor.is_some();
+        }
+    }
+    below
+}
+
+/// What the AI said about a row besides its verdict, for the screen (D10).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AiNote {
+    pub name: String,
+    pub restore_hint: String,
+    pub confidence: f64,
+    /// Whole days since the verdict was made, when it came from the cache ("AI(기록, N일 전)").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_days: Option<i64>,
+}
+
+/// A row's new verdict, sent to the screen (`EventBody::Verdicts`).
+#[derive(Debug, Clone, Serialize)]
+pub struct VerdictUpdate {
+    pub id: u32,
+    pub verdict: Verdict,
+    pub category: Option<Category>,
+    pub ai: AiNote,
+}
+
+/// The reason line: "<이름>: <근거>".
+pub fn reason_line(a: &Answer) -> String {
+    match (a.name.is_empty(), a.reason.is_empty()) {
+        (true, true) => "AI가 근거를 주지 않았습니다.".into(),
+        (true, false) => a.reason.clone(),
+        (false, true) => a.name.clone(),
+        (false, false) => format!("{}: {}", a.name, a.reason),
+    }
+}
+
+/// Puts answers on their rows (D10): source "ai", the AI's grade, still "격리". Only a row
+/// that is still a candidate takes one (E4: not judged otherwise, not moved, not blocked);
+/// a stand-in answer (`answered` false) changes nothing. An end row's bytes move to its new
+/// column in the strip (E3); a row with rows below is not summed in any column.
+pub fn apply(r: &mut ScanResult, answers: &[(u32, Answer, Option<i64>)]) -> Vec<VerdictUpdate> {
+    let below = below_app(r);
+    let mut has_child = vec![false; r.nodes.len()];
+    for n in &r.nodes {
+        if let Some(p) = n.parent_id {
+            has_child[p as usize] = true;
+        }
+    }
+    let mut updates = Vec::new();
+    for (id, a, cached_days) in answers {
+        let i = *id as usize;
+        let Some(n) = r.nodes.get_mut(i) else {
+            continue;
+        };
+        if !a.answered || !candidate(n) || below[i] {
+            continue;
+        }
+        let verdict = Verdict {
+            grade: a.grade,
+            action: Action::Quarantine,
+            reason: reason_line(a),
+            source: VerdictSource::Ai,
+            rule_id: None,
+            protection: None,
+            protections: Default::default(),
+        };
+        let category = verdict.category();
+        if !has_child[i] && n.category != Some(category) {
+            let totals = &mut r.summary.categories;
+            if let Some(t) = n
+                .category
+                .and_then(|c| totals.iter_mut().find(|t| t.category == c))
+            {
+                t.bytes = t.bytes.saturating_sub(n.tree_bytes);
+            }
+            if let Some(t) = totals.iter_mut().find(|t| t.category == category) {
+                t.bytes += n.tree_bytes;
+            }
+        }
+        let note = AiNote {
+            name: a.name.clone(),
+            restore_hint: a.restore_hint.clone(),
+            confidence: a.confidence,
+            cached_days: *cached_days,
+        };
+        n.verdict = Some(verdict.clone());
+        n.category = Some(category);
+        n.ai = Some(note.clone());
+        updates.push(VerdictUpdate {
+            id: *id,
+            verdict,
+            category: Some(category),
+            ai: note,
+        });
+    }
+    updates
+}
+
+/// At scan end: the candidates the cache still knows get their old verdict, nothing sent
+/// (D11). Returns how many.
+pub fn apply_cached(r: &mut ScanResult, c: &cache::Cache, now: i64) -> usize {
+    let answers: Vec<(u32, Answer, Option<i64>)> = candidates(r)
+        .into_iter()
+        .filter_map(|id| {
+            let n = &r.nodes[id as usize];
+            let hit = c.get(
+                &cache::key(&n.path),
+                request::MODEL,
+                n.tree_bytes,
+                n.files.unwrap_or(0),
+                now,
+            )?;
+            Some((id, hit.answer, Some(hit.days)))
+        })
+        .collect();
+    apply(r, &answers).len()
 }
 
 #[cfg(test)]
@@ -111,6 +242,7 @@ pub(crate) mod tests {
             app_link: None,
             app_vendor: None,
             top_dirs: Vec::new(),
+            ai: None,
         }
     }
 

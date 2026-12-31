@@ -579,6 +579,17 @@ fn app_refusal(notes: &[AppNote], own: Option<&Path>, now: Option<&AppsNow>) -> 
     })
 }
 
+/// The rules' verdict of a scan row, which S3 judges again. An AI verdict sits on a row the
+/// rules left "모름", so the plan keeps that (M5 E1): the AI never changes what S3 compares,
+/// and a rule that matches meanwhile is still refused.
+fn rules_verdict(v: &Verdict) -> (Grade, RuleAction, Option<String>) {
+    if v.source == VerdictSource::Ai {
+        (Grade::Unknown, RuleAction::Quarantine, None)
+    } else {
+        (v.grade, v.action, v.rule_id.clone())
+    }
+}
+
 fn plans(r: &ScanResult, rows: &[(u32, Option<u64>)]) -> Vec<RowPlan> {
     let scan_root = PathBuf::from(r.nodes.first().map_or("", |n| n.path.as_str()));
     rows.iter()
@@ -588,10 +599,7 @@ fn plans(r: &ScanResult, rows: &[(u32, Option<u64>)]) -> Vec<RowPlan> {
                 id: *id,
                 kind: n.kind,
                 targets: r.snapshot(*id),
-                verdict: n
-                    .verdict
-                    .as_ref()
-                    .map(|v| (v.grade, v.action, v.rule_id.clone())),
+                verdict: n.verdict.as_ref().map(rules_verdict),
                 temp_folder: n
                     .parent_id
                     .filter(|_| n.kind == NodeKind::Virtual)

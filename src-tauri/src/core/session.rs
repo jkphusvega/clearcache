@@ -74,6 +74,8 @@ pub struct ScanSession {
     /// The current scan's selection and job queue (M3b, `selection.rs`). Lock order: this,
     /// then `current` or `result`; never the other way round.
     pub(crate) selection: Mutex<Option<Selection>>,
+    /// The AI preview and run (M5, `ai::job`). Lock order: this, then `current`.
+    pub(crate) ai: Mutex<crate::core::ai::job::AiState>,
 }
 
 /// Held while the walk runs; the next scan may start once it drops. Background work after the

@@ -1690,3 +1690,49 @@ mod m4b_audit {
         assert!(!detail.contains("OldGame"));
     }
 }
+
+// ----- M5: rows the AI judged (eng review E1) -----
+
+/// 1.2 GiB of sparse files in `rel`, a folder no rule knows.
+fn big_folder(home: &Path, rel: &str) {
+    for i in 0..4 {
+        crate::core::testzone::sparse_file(&home.join(rel).join(format!("p{i}.bin")), 300 << 20);
+    }
+}
+
+/// Puts an AI "안전" on folder row `rel`, as a run would.
+fn ai_safe(fx: &Fx, rel: &str) {
+    let id = fx.id(rel);
+    let a = crate::core::ai::response::Answer {
+        grade: Grade::Safe,
+        name: "캐시".into(),
+        reason: "다시 만듦".into(),
+        restore_hint: String::new(),
+        confidence: 0.95,
+        answered: true,
+    };
+    let mut r = fx.session.result.lock().unwrap();
+    let done = crate::core::ai::apply(r.as_mut().unwrap(), &[(id, a, None)]);
+    assert_eq!(done.len(), 1, "{rel} is an AI candidate");
+}
+
+#[test]
+fn m5_an_ai_row_passes_s3() {
+    let fx = scan(|h| big_folder(h, r"stuff\big"));
+    ai_safe(&fx, r"stuff\big");
+    let r = fx.quarantine(&[r"stuff\big"]);
+    assert_eq!(r.moved(), 1, "{:?}", r.items);
+    assert!(!fx.path(r"stuff\big").exists());
+}
+
+#[test]
+fn m5_an_ai_row_is_refused_when_a_rule_matches_meanwhile() {
+    let fx = scan(|h| big_folder(h, r"proj\node_modules"));
+    ai_safe(&fx, r"proj\node_modules");
+    fx.select(&[fx.id(r"proj\node_modules")]);
+    // With a package file beside it `node_modules` is the rule's folder now.
+    write_file(&fx.path(r"proj\package.json"), 2);
+    let r = fx.run().unwrap();
+    assert_eq!(only_skip(&r), changed("판정"));
+    assert!(fx.path(r"proj\node_modules\p0.bin").exists());
+}
