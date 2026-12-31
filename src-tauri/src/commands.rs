@@ -9,6 +9,9 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::core::accounting::Win32Opener;
+use crate::core::ai::client::UreqTransport;
+use crate::core::ai::key::{self, CredStore, KeyStore, SystemClipboard};
+use crate::core::ai::request::MODEL;
 use crate::core::apps::search;
 use crate::core::events::{EventBody, EventSink, ScanEvent};
 use crate::core::quarantine::purge::{self, PurgeReport};
@@ -206,6 +209,44 @@ pub fn search_folder_name(
         .flatten()
         .ok_or("검색할 수 없는 행입니다")?;
     search::open(&search::url(&name))
+}
+
+/// The settings panel's AI line (M5): whether a key is stored and which model judges. The key
+/// itself never leaves Rust.
+#[derive(Debug, Clone, Serialize)]
+pub struct AiStatus {
+    pub has_key: bool,
+    pub model: &'static str,
+    /// Credential Manager could not be read.
+    pub key_unreadable: bool,
+}
+
+#[tauri::command]
+pub fn ai_status() -> AiStatus {
+    let r = CredStore.read();
+    AiStatus {
+        has_key: matches!(r, Ok(Some(_))),
+        model: MODEL,
+        key_unreadable: r.is_err(),
+    }
+}
+
+/// [클립보드의 키 저장] (M5 U2): Rust reads the clipboard itself, checks the key with Google,
+/// stores it in Credential Manager and empties the clipboard if it still holds the key. Returns
+/// whether the clipboard was emptied.
+#[tauri::command]
+pub async fn save_api_key_from_clipboard() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        key::save_from_clipboard(&SystemClipboard, &CredStore, &UreqTransport::default())
+            .map(|s| s.clipboard_cleared)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn delete_api_key() -> Result<(), String> {
+    CredStore.delete()
 }
 
 #[tauri::command]
@@ -556,6 +597,9 @@ mod tests {
         ("clear_selection", &["generation: u64"]),
         ("clear_auto_selection", &["generation: u64"]),
         ("search_folder_name", &["id: u32", "generation: u64"]),
+        ("ai_status", &[]),
+        ("save_api_key_from_clipboard", &[]),
+        ("delete_api_key", &[]),
         ("get_selection", &[]),
         ("get_scan_result", &[]),
         (
