@@ -18,6 +18,9 @@ pub struct Answer {
     pub reason: String,
     pub restore_hint: String,
     pub confidence: f64,
+    /// The AI gave this answer (false: a stand-in for a folder the reply left out). Only
+    /// answers are cached.
+    pub answered: bool,
 }
 
 impl Answer {
@@ -29,6 +32,7 @@ impl Answer {
             reason: why.to_string(),
             restore_hint: String::new(),
             confidence: 0.0,
+            answered: false,
         }
     }
 }
@@ -124,6 +128,7 @@ fn answer(r: &Value) -> Answer {
         reason,
         restore_hint,
         confidence,
+        answered: true,
     }
 }
 
