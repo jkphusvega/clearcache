@@ -46,6 +46,7 @@ pub fn run() {
             commands::clear_selection,
             commands::get_selection,
             commands::search_folder_name,
+            commands::open_settings,
             commands::ai_status,
             commands::save_api_key_from_clipboard,
             commands::delete_api_key,

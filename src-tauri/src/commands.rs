@@ -1,7 +1,7 @@
 //! Tauri commands. They only call `core`; the UI sends target ids, never paths (the
 //! signature table test below holds every command to that).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -226,6 +226,35 @@ pub fn search_folder_name(
         .flatten()
         .ok_or("검색할 수 없는 행입니다")?;
     search::open(&search::url(&name))
+}
+
+/// The Windows Settings pages a cleanup card can open (M6). The screen names a page, never an
+/// address: each page maps to one fixed `ms-settings:` URI here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsPage {
+    /// 저장소 센스 (Storage Sense).
+    Storage,
+    /// 정리 권장 사항 (Cleanup recommendations).
+    StorageRecommendations,
+    /// 설치된 앱.
+    AppsFeatures,
+}
+
+impl SettingsPage {
+    pub fn uri(self) -> &'static str {
+        match self {
+            SettingsPage::Storage => "ms-settings:storagesense",
+            SettingsPage::StorageRecommendations => "ms-settings:storagerecommendations",
+            SettingsPage::AppsFeatures => "ms-settings:appsfeatures",
+        }
+    }
+}
+
+/// [설정 열기] on a cleanup card. ClearCache only opens the page; the owner does the cleanup.
+#[tauri::command]
+pub fn open_settings(page: SettingsPage) -> Result<(), String> {
+    search::open(page.uri()).map_err(|_| "설정을 열지 못했습니다".to_string())
 }
 
 /// The settings panel's AI line (M5): whether a key is stored and which model judges. The key
@@ -675,6 +704,7 @@ mod tests {
         ("clear_selection", &["generation: u64"]),
         ("clear_auto_selection", &["generation: u64"]),
         ("search_folder_name", &["id: u32", "generation: u64"]),
+        ("open_settings", &["page: SettingsPage"]),
         ("ai_status", &[]),
         ("save_api_key_from_clipboard", &[]),
         ("delete_api_key", &[]),
@@ -748,6 +778,26 @@ mod tests {
                 (name.trim().to_string(), args)
             })
             .collect()
+    }
+
+    #[test]
+    fn m6_settings_pages_map_to_fixed_addresses() {
+        let page = |s: &str| serde_json::from_str::<SettingsPage>(s).unwrap();
+        assert_eq!(page("\"storage\"").uri(), "ms-settings:storagesense");
+        assert_eq!(
+            page("\"storage_recommendations\"").uri(),
+            "ms-settings:storagerecommendations"
+        );
+        assert_eq!(page("\"apps_features\"").uri(), "ms-settings:appsfeatures");
+        // Anything else the screen might send is refused before a page opens.
+        for bad in [
+            "\"ms-settings:storagesense\"",
+            "\"windowsupdate\"",
+            "\"\"",
+            "3",
+        ] {
+            assert!(serde_json::from_str::<SettingsPage>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
