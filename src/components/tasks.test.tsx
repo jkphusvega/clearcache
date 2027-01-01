@@ -82,6 +82,16 @@ describe("TaskDialog", () => {
     expect(screen.getByRole("alert").textContent).toBe(COPY_FAILED);
   });
 
+  it("says how to copy by hand also when the clipboard is missing altogether", async () => {
+    const user = userEvent.setup();
+    const copy = () => {
+      throw new TypeError("navigator.clipboard is undefined");
+    };
+    render(<TaskDialog node={node("hibernation", "C:\\hiberfil.sys")} onOpenSettings={vi.fn()} onClose={vi.fn()} copy={copy} />);
+    await user.click(screen.getByRole("button", { name: "복사: powercfg /h off" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(COPY_FAILED);
+  });
+
   it("[설정 열기] sends only the page name, and a failure shows a line", async () => {
     const user = userEvent.setup();
     const open = vi.fn().mockRejectedValue("설정을 열지 못했습니다");

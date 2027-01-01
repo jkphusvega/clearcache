@@ -23,10 +23,13 @@ export function TaskDialog({ node, onOpenSettings, onClose, copy = systemCopy }:
   const [settingsFailed, setSettingsFailed] = useState(false);
 
   const copyStep = (i: number, text: string) => {
-    copy(text).then(
-      () => setCopied((m) => new Map(m).set(i, true)),
-      () => setCopied((m) => new Map(m).set(i, false)),
-    );
+    // Through a promise, so a copy that throws at once (no clipboard at all) also says so.
+    Promise.resolve()
+      .then(() => copy(text))
+      .then(
+        () => setCopied((m) => new Map(m).set(i, true)),
+        () => setCopied((m) => new Map(m).set(i, false)),
+      );
   };
   const openSettings = (page: SettingsPage) => {
     setSettingsFailed(false);

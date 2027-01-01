@@ -214,6 +214,7 @@ fn apps_scan_notes_all_four_states() {
     assert!(matches!(&d.app_link, Some(AppLink::InstallDir { name, .. }) if name == "Discordish"));
     assert_eq!(d.category, Some(Category::UninstallApp));
     assert_eq!(d.verdict.as_ref().unwrap().action, Action::UninstallApp);
+    assert_eq!(d.task, Some(crate::core::rules::Task::UninstallApp));
     assert!(matches!(&d.blocked, Some(Blocked::InstalledApp { name }) if name == "Discordish"));
     for above in [local.clone(), home.join("AppData")] {
         let x = row(&r, &above);

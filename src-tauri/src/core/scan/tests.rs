@@ -1267,6 +1267,26 @@ pub(crate) mod t5 {
     /// 7C + 1B (D3): a rule with one folder stays in the tree with its ancestors; a rule with
     /// several groups them, the group-only members leave the tree, and the small folders kept
     /// only for them go, their members re-attached to the nearest folder that stays.
+    /// M6 end to end: the folder a virtual disk sits in offers the disk card, the folders above
+    /// it (the user folder) do not (E4), and plain rows offer none.
+    #[test]
+    fn m6_virtual_disk_card_only_on_the_disk_folder() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let distro = home.join(r"AppData\Local\wsl\distro");
+        write_file(&distro.join("ext4.vhdx"), 100);
+        write_file(&home.join(r"docs\a.txt"), 100);
+        let r = run(&rules_cfg(root, &home, 0));
+        assert_eq!(
+            at(&r, &distro).task,
+            Some(crate::core::rules::Task::VirtualDisk)
+        );
+        for p in [&home, &home.join(r"AppData\Local\wsl"), &home.join("docs")] {
+            assert_eq!(at(&r, p).task, None, "{p:?}");
+        }
+    }
+
     #[test]
     fn t5_single_rule_folder_in_tree_and_groups_beside_it() {
         let fx = fixture();

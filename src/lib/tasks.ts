@@ -26,7 +26,7 @@ export const COPIED = "복사함";
 export const COPY_FAILED = "복사하지 못했습니다. 글자를 직접 선택해 복사하세요.";
 export const TASK_END = "ClearCache는 이 작업을 대신 하지 않습니다. 정리한 뒤 다시 스캔하세요.";
 
-const ADMIN_TERMINAL = "시작 단추를 오른쪽 클릭하고 [터미널(관리자)]를 엽니다.";
+const ADMIN_TERMINAL = "시작 단추를 오른쪽 클릭하고 [터미널(관리자)]를 엽니다(Windows 10은 [Windows PowerShell(관리자)]).";
 const TEMP_FILES = "설정 > 시스템 > 저장소 > 임시 파일";
 
 /** A PowerShell single-quoted string. PowerShell also reads the curly single quotes as quotes, so

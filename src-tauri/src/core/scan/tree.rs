@@ -726,6 +726,8 @@ fn mark_inside(x: &mut FlatNode, name: &str) {
     };
     v.action = Action::UninstallApp;
     x.category = Some(v.category());
+    // The column's card comes with it (M6 audit A1).
+    x.task = Some(crate::core::rules::Task::UninstallApp);
     x.blocked = Some(Blocked::InstalledApp { name: name.into() });
 }
 
