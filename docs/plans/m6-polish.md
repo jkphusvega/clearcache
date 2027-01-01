@@ -57,10 +57,10 @@ SPEC M6 "다듬기: 필터, 경고 모달, '직접 할 일' 카드, 설치 파�
 
 ## 작업 목록
 
-- [ ] **M0** 계획과 eng 리뷰(아래).
-- [ ] **M1 (Rust)** `Task` 열거형과 `tasks::of`, `FlatNode.task`. 경로 판정은 `system_item`과 한 함수. 테스트: 종류 표(경로 대소문자, `Windows.old.000`, 다른 드라이브 문자의 Windows 폴더, `hiberfil.sys`는 루트에서만, `Program Files` 아래, `%LOCALAPPDATA%\Programs` 규칙 행, `.vhdx` 파일 행, 가상 디스크를 품은 폴더는 없음, 보통 행은 없음), M2 골든 그대로.
-- [ ] **M2 (Rust)** `open_settings(page)` 커맨드, 주소 표 테스트, 커맨드 인자 표(`page: SettingsPage`).
-- [ ] **M3 (화면)** `lib/tasks.ts`, `TaskDialog`, 판정 칸 [정리 방법]. Vitest: 종류마다 카드가 있음, 가상 디스크 명령의 경로 따옴표, 복사 성공·실패 문구, 초점·Esc, [설정 열기]가 열거형만 보냄.
+- [x] **M0** 계획과 eng 리뷰(아래).
+- [x] **M1 (Rust)** `Task` 열거형과 `tasks::of`, `FlatNode.task`. 경로 판정은 `system_item`과 한 함수. 테스트: 종류 표(경로 대소문자, `Windows.old.000`, 다른 드라이브 문자의 Windows 폴더, `hiberfil.sys`는 루트에서만, `Program Files` 아래, `%LOCALAPPDATA%\Programs` 규칙 행, `.vhdx` 파일 행, 가상 디스크를 품은 폴더는 없음, 보통 행은 없음), M2 골든 그대로.
+- [x] **M2 (Rust)** `open_settings(page)` 커맨드, 주소 표 테스트, 커맨드 인자 표(`page: SettingsPage`).
+- [x] **M3 (화면)** `lib/tasks.ts`, `TaskDialog`, 판정 칸 [정리 방법]. Vitest: 종류마다 카드가 있음, 가상 디스크 명령의 경로 따옴표, 복사 성공·실패 문구, 초점·Esc, [설정 열기]가 열거형만 보냄.
 - [ ] **M4** NSIS 사용자별 설치 빌드. 소유자 확인(설치·실행·제거)은 소유자에게 묻고 한다.
 - [ ] **M5** 감사, 고침, SPEC v1.17, main 합치기.
 
@@ -84,5 +84,11 @@ M2 open_settings ─ 열거형 → 주소 표 · 인자 표
 M3 화면 ─ 카드 전부 있음 · 버튼은 복사/설정 열기/닫기뿐 · 경로 따옴표 · 복사 문구 · 초점·Esc
 M4 빌드 ─ nsis currentUser 설치 파일 생성
 ```
+
+구현 중 정한 것 (2027-01-01):
+
+- 가상 디스크 보호(`Self_(VirtualDisk)`)는 `.vhdx` 파일이 아니라 그 파일을 담은 폴더 행에 붙는다(`scan/walk.rs` 파일 보호). 행에 디스크 파일 이름이 없으므로 카드 명령은 폴더 안의 `.vhdx`·`.vhd`를 찾아 줄인다: `Get-ChildItem -LiteralPath '<폴더>' -File | Where-Object Extension -in '.vhdx','.vhd' | ForEach-Object { Optimize-VHD -Path $_.FullName -Mode Full }`. E6의 따옴표는 이 폴더 경로에 적용하고, PowerShell이 따옴표로 읽는 굽은 작은따옴표(‘ ’ ‚ ‛)도 두 번 쓴다. diskpart는 파일 경로가 필요해 설명 글로만 둔다. `.vmdk`·`.vdi`·`.qcow2`는 그 프로그램의 압축 기능을 안내한다.
+- `SettingsPage`는 `storage`·`apps_features` 두 값. D3의 어떤 카드도 "정리 권장 사항"을 쓰지 않아 `storage_recommendations`는 뺐다(테스트가 그 이름을 거부하는지 확인).
+- 구성 요소 저장소 카드는 정리 전에 `/AnalyzeComponentStore`로 실제 줄일 크기를 먼저 보게 한다(크기 표시가 하드 링크 때문에 부풀려 보이므로).
 
 실패 경로: 설정이 안 열림 → "설정을 열지 못했습니다"(카드 안 한 줄). 복사 실패 → 직접 선택 안내. 둘 다 파일에 영향 없음.

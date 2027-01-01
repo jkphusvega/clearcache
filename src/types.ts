@@ -163,7 +163,23 @@ export interface FlatNode {
   app_vendor?: VendorSummary;
   /** What the AI said besides the verdict (M5). Absent on every row it did not judge. */
   ai?: AiNote;
+  /** The cleanup card this row offers (M6, Rust `rules::Task`). Absent on most rows. */
+  task?: Task;
 }
+
+/** M6: rows ClearCache does not clean itself, each with a how-to card (`lib/tasks.ts`). */
+export type Task =
+  | "windows_old"
+  | "component_store"
+  | "update_downloads"
+  | "windows_temp"
+  | "crash_dumps"
+  | "hibernation"
+  | "uninstall_app"
+  | "virtual_disk";
+
+/** The Settings pages a card can open (Rust `SettingsPage`, one fixed address each). */
+export type SettingsPage = "storage" | "apps_features";
 
 // ----- M4b: leftover app data (Rust `core/apps`) -----
 

@@ -18,6 +18,7 @@ import { PathText } from "./PathText";
 import { Tooltip } from "./Tooltip";
 import { useMedia } from "../lib/useMedia";
 import { CATEGORY_STYLE } from "../lib/categoryStyle";
+import { TASK_BUTTON } from "../lib/tasks";
 
 interface Props {
   nodes: FlatNode[];
@@ -36,6 +37,8 @@ interface Props {
   onPressGroup?: (groupId: number) => void;
   /** "구글에서 검색" on a "판단 못함" or "설치 흔적 없음" row. */
   onSearch?: (node: FlatNode) => void;
+  /** [정리 방법] on a row with a cleanup card (M6); works whether or not the row can be picked. */
+  onTask?: (node: FlatNode) => void;
 }
 
 const SIZE_TONE: Record<string, string> = {
@@ -278,6 +281,7 @@ export function FolderTree({
   onPress,
   onPressGroup,
   onSearch,
+  onTask,
 }: Props) {
   const rows = useMemo(
     () => (filter ? filteredRows(nodes, filter, sort) : visibleRows(nodes, expanded, sort)),
@@ -299,17 +303,29 @@ export function FolderTree({
         ai={n.ai}
         reason={n.app_link ? appLinkLine(n.app_link) : reasonLine(n.verdict, rulesFailed)}
         action={
-          onSearch && n.id >= 0 && searchable(n.app_link) ? (
-            <button
-              type="button"
-              title={SEARCH_TIP}
-              aria-label={`${n.name} ${SEARCH_LABEL}`}
-              onClick={() => onSearch(n)}
-              className={`mt-0.5 rounded text-xs text-fg-secondary underline hover:text-fg ${FOCUS}`}
-            >
-              {SEARCH_LABEL} ↗
-            </button>
-          ) : undefined
+          <>
+            {onSearch && n.id >= 0 && searchable(n.app_link) && (
+              <button
+                type="button"
+                title={SEARCH_TIP}
+                aria-label={`${n.name} ${SEARCH_LABEL}`}
+                onClick={() => onSearch(n)}
+                className={`mr-2 mt-0.5 rounded text-xs text-fg-secondary underline hover:text-fg ${FOCUS}`}
+              >
+                {SEARCH_LABEL} ↗
+              </button>
+            )}
+            {onTask && n.task && (
+              <button
+                type="button"
+                aria-label={`${n.name} ${TASK_BUTTON}`}
+                onClick={() => onTask(n)}
+                className={`mt-0.5 rounded text-xs text-fg-secondary underline hover:text-fg ${FOCUS}`}
+              >
+                {TASK_BUTTON}
+              </button>
+            )}
+          </>
         }
       />
     ) : (

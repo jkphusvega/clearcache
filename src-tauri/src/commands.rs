@@ -233,10 +233,8 @@ pub fn search_folder_name(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsPage {
-    /// 저장소 센스 (Storage Sense).
+    /// 시스템 > 저장소 (its 임시 파일 list holds every Windows cleanup the cards name).
     Storage,
-    /// 정리 권장 사항 (Cleanup recommendations).
-    StorageRecommendations,
     /// 설치된 앱.
     AppsFeatures,
 }
@@ -245,7 +243,6 @@ impl SettingsPage {
     pub fn uri(self) -> &'static str {
         match self {
             SettingsPage::Storage => "ms-settings:storagesense",
-            SettingsPage::StorageRecommendations => "ms-settings:storagerecommendations",
             SettingsPage::AppsFeatures => "ms-settings:appsfeatures",
         }
     }
@@ -784,14 +781,11 @@ mod tests {
     fn m6_settings_pages_map_to_fixed_addresses() {
         let page = |s: &str| serde_json::from_str::<SettingsPage>(s).unwrap();
         assert_eq!(page("\"storage\"").uri(), "ms-settings:storagesense");
-        assert_eq!(
-            page("\"storage_recommendations\"").uri(),
-            "ms-settings:storagerecommendations"
-        );
         assert_eq!(page("\"apps_features\"").uri(), "ms-settings:appsfeatures");
         // Anything else the screen might send is refused before a page opens.
         for bad in [
             "\"ms-settings:storagesense\"",
+            "\"storage_recommendations\"",
             "\"windowsupdate\"",
             "\"\"",
             "3",

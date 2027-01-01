@@ -22,6 +22,7 @@ import type {
   ScanResult,
   ScanSummary,
   ScanTarget,
+  Task,
 } from "./types";
 import { applyEvent, type ResultEvent } from "./lib/scanState";
 import { TargetPicker } from "./components/TargetPicker";
@@ -41,6 +42,7 @@ import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
 import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
 import { AiBar, AiPreviewDialog, AiResults, AiSettings } from "./components/AiPanels";
+import { TaskDialog } from "./components/TaskDialog";
 import { aiButton, aiDoneText, aiProgressText, aiRows, outerBytes } from "./lib/ai";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
@@ -89,6 +91,8 @@ function App() {
   const [aiRun, setAiRun] = useState<{ done: number; total: number } | null>(null);
   const [aiLine, setAiLine] = useState<{ text: string; error: boolean } | null>(null);
   const [aiResults, setAiResults] = useState(false);
+  // M6: the row whose cleanup card is open.
+  const [taskRow, setTaskRow] = useState<(FlatNode & { task: Task }) | null>(null);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
   // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
@@ -569,6 +573,7 @@ function App() {
               onPress={press}
               onPressGroup={pressGroup}
               onSearch={(n) => send("search_folder_name", { id: n.id })}
+              onTask={(n) => n.task && setTaskRow({ ...n, task: n.task })}
             />
           ) : (
             <div className="px-3 py-16 text-center text-sm text-fg-muted">
@@ -638,6 +643,9 @@ function App() {
         />
       )}
       {aiResults && judged.length > 0 && <AiResults rows={judged} bytes={outerBytes(judged.map((n) => ({ path: n.path, bytes: n.tree_bytes })))} onShow={showInTable} onClose={() => setAiResults(false)} />}
+      {taskRow && (
+        <TaskDialog node={taskRow} onOpenSettings={(page) => invoke("open_settings", { page })} onClose={() => setTaskRow(null)} />
+      )}
       {aiPreview && <AiPreviewDialog preview={aiPreview} onCancel={() => setAiPreview(null)} onSend={sendAi} />}
       {modal && result && (
         <WarningModal
