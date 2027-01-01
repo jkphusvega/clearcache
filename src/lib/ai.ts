@@ -9,7 +9,7 @@ export const FREE_TIER_LINE =
 export const SENT_LINE =
   "폴더마다 경로(사용자 이름은 <USER>로 바꿈), 크기, 파일 수, 확장자 비율, 마지막 수정일, 큰 하위 폴더 이름만 보냅니다. 파일 이름과 내용은 보내지 않습니다.";
 export const CLIPBOARD_HISTORY_LINE =
-  "클립보드 기록(Win+V)을 켜 두었다면 키가 기록에 남을 수 있습니다. 저장한 뒤 기록에서 지우세요.";
+  "클립보드 기록(Win+V)을 켜 두었다면 키가 기록에 남을 수 있습니다. 저장한 뒤 기록에서 지우세요. '다른 장치와 동기화'를 켰다면 복사하는 순간 다른 기기로도 갑니다.";
 export const KEY_HOW_LINE =
   "Google AI Studio에서 Gemini API 키를 만들어 복사한 뒤 [클립보드의 키 저장]을 누르세요. 키는 Windows 자격 증명 관리자에 저장되고 화면에는 나오지 않습니다.";
 export const AI_WARNING_LINE = "AI가 판정했습니다. 틀릴 수 있으니 직접 확인하세요.";
@@ -70,10 +70,23 @@ export function aiRows(nodes: FlatNode[]): FlatNode[] {
 /** Total bytes of folders by path: one inside another listed folder is already counted in it
  *  (a toolchain and the toolchains folder holding it are both sent and both judged). */
 export function outerBytes(folders: { path: string; bytes: number }[]): number {
-  const dirs = folders.map((f) => f.path.replace(/\\+$/, "").toLowerCase() + "\\");
+  // Not case folded: the paths come from one listing, and a case-sensitive folder may hold
+  // both `Foo` and `foo` (audit M5 참고 9).
+  const dirs = folders.map((f) => f.path.replace(/\\+$/, "") + "\\");
   return folders
     .filter((_, i) => !dirs.some((d, j) => j !== i && dirs[i].startsWith(d) && dirs[i] !== d))
     .reduce((s, f) => s + f.bytes, 0);
+}
+
+/** A folder inside `node` that the AI called user data (audit M5 P-2): choosing `node` takes
+ *  it along, whatever `node`'s own verdict says. The first one in the table's order. */
+export function aiUserDataInside(nodes: readonly FlatNode[], node: FlatNode): FlatNode | null {
+  const parent = new Map(nodes.map((n) => [n.id, n.parent_id]));
+  for (const n of nodes) {
+    if (n.id === node.id || n.verdict?.source !== "ai" || n.verdict.grade !== "user_data") continue;
+    for (let p = n.parent_id; p != null; p = parent.get(p) ?? null) if (p === node.id) return n;
+  }
+  return null;
 }
 
 /** 0.87 → "87%". */

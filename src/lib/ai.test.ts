@@ -3,6 +3,7 @@ import {
   aiButton,
   aiDoneText,
   aiRows,
+  aiUserDataInside,
   aiSourceLabel,
   confidenceText,
   keyStatusText,
@@ -12,7 +13,7 @@ import {
   shareText,
 } from "./ai";
 import { sourceLabel } from "./grade";
-import { warningFor } from "./selection";
+import { alwaysAsks, warningFor } from "./selection";
 import { applyEvent } from "./scanState";
 import { makeNode, makeResult, makeSummary, makeVerdict } from "./testNodes";
 import type { AiStatus, CategoryTotal } from "../types";
@@ -31,18 +32,20 @@ describe("[결과 보기] rows", () => {
     ];
     expect(aiRows(nodes).map((n) => n.id)).toEqual([3, 1]);
     expect(aiRows([nodes[0], nodes[2]])).toEqual([]);
-    // A folder inside another listed folder is freed with it: counted once, whatever the case
-    // or a trailing separator; a sibling whose name only starts the same still counts.
+    // A folder inside another listed folder is freed with it: counted once, whatever a trailing
+    // separator; a sibling whose name only starts the same still counts, and so does one that
+    // differs only in case (a case-sensitive folder may hold both; audit M5 참고 9).
     const f = (path: string, bytes: number) => ({ path, bytes });
     expect(
       outerBytes([
         f("C:\\Users\\<USER>\\.rustup\\toolchains", 13),
-        f("C:\\Users\\<USER>\\.rustup\\Toolchains\\stable", 12),
+        f("C:\\Users\\<USER>\\.rustup\\toolchains\\stable", 12),
         f("C:\\Users\\<USER>\\.rustup\\toolchains-old\\", 4),
+        f("C:\\Users\\<USER>\\.rustup\\Toolchains\\x", 2),
         f("C:\\Users\\<USER>\\whisper", 30),
         f("C:\\Users\\<USER>\\whisper\\models\\a\\b", 29),
       ]),
-    ).toBe(13 + 4 + 30);
+    ).toBe(13 + 4 + 2 + 30);
     expect(outerBytes([])).toBe(0);
     expect(confidenceText(0.874)).toBe("87%");
     expect(confidenceText(1.4)).toBe("100%");
@@ -66,6 +69,32 @@ describe("AI source and warning (M5 D10, E2)", () => {
     }
     // A rule's 안전 still checks without a dialog.
     expect(warningFor(makeNode({ id: 1, verdict: makeVerdict({ source: "rule", grade: "safe" }) }))).toBe("none");
+  });
+
+  it("asks even after 다시 묻지 않기 on a 모름 row (audit M5 P-4)", () => {
+    const root = makeNode({ id: 0, blocked: null });
+    const ai = makeNode({ id: 1, parent_id: 0, verdict: makeVerdict({ source: "ai", grade: "safe" }) });
+    const unknown = makeNode({ id: 2, parent_id: 0, verdict: makeVerdict() });
+    expect(alwaysAsks(ai, [root, ai, unknown])).toBe(true);
+    expect(alwaysAsks(unknown, [root, ai, unknown])).toBe(false);
+  });
+
+  it("warns strongly above a folder the AI called user data (audit M5 P-2)", () => {
+    const root = makeNode({ id: 0, blocked: null });
+    const parent = makeNode({ id: 1, parent_id: 0, verdict: makeVerdict({ source: "ai", grade: "safe" }) });
+    const mid = makeNode({ id: 2, parent_id: 1, verdict: makeVerdict() });
+    const photos = makeNode({ id: 3, parent_id: 2, verdict: makeVerdict({ source: "ai", grade: "user_data" }) });
+    const other = makeNode({ id: 4, parent_id: 0, verdict: makeVerdict() });
+    const nodes = [root, parent, mid, photos, other];
+    expect(aiUserDataInside(nodes, parent)?.id).toBe(3);
+    expect(warningFor(parent, nodes)).toBe("strong");
+    // A "모름" folder holding it too; the folder itself and a sibling do not.
+    expect(warningFor(mid, nodes)).toBe("strong");
+    expect(aiUserDataInside(nodes, photos)).toBeNull();
+    expect(warningFor(other, nodes)).toBe("normal");
+    // An AI "안전" child is no reason.
+    const safeChild = { ...photos, verdict: makeVerdict({ source: "ai", grade: "safe" }) };
+    expect(warningFor(parent, [root, parent, mid, safeChild, other])).toBe("normal");
   });
 });
 

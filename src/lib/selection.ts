@@ -6,6 +6,7 @@ import type { FlatNode, GroupBlock, GroupView, MemberBlock, Refusal, RowState, R
 import { formatBytes } from "./format";
 import { blockedText } from "./grade";
 import { noteAbove } from "./apps";
+import { aiUserDataInside } from "./ai";
 
 export interface RowSel {
   state: RowState;
@@ -117,6 +118,8 @@ export function warningFor(node: FlatNode, nodes: readonly FlatNode[] = []): War
   const link = node.app_link ?? noteAbove(nodes, node)?.app_link;
   if (link?.state === "no_trace" && link.save_files > 0) return "strong";
   if ((node.app_vendor?.save_files ?? 0) > 0) return "strong";
+  // A folder the AI called user data lies inside: choosing this row takes it along (audit M5 P-2).
+  if (aiUserDataInside(nodes, node)) return "strong";
   const v = node.verdict;
   if (!v) return "none";
   if (v.grade === "user_data" && v.source === "safety") return "strong";
@@ -128,9 +131,16 @@ export function warningFor(node: FlatNode, nodes: readonly FlatNode[] = []): War
 
 /** A row with an app data note asks every time, whatever "이번 스캔 동안 다시 묻지 않기" says, and
  * its dialog has no such box (M4b audit P-2): the save hint must not vanish because of another
- * "모름" row. So does a vendor row (it takes its products along) and a row inside a noted unit. */
+ * "모름" row. So does a vendor row (it takes its products along) and a row inside a noted unit.
+ * So does an AI row: the AI can be wrong, and a box ticked on some "모름" row must not let its
+ * "안전" through unasked (audit M5 P-4). */
 export function alwaysAsks(node: FlatNode, nodes: readonly FlatNode[] = []): boolean {
-  return node.app_link != null || node.app_vendor != null || noteAbove(nodes, node) != null;
+  return (
+    node.app_link != null ||
+    node.app_vendor != null ||
+    noteAbove(nodes, node) != null ||
+    node.verdict?.source === "ai"
+  );
 }
 
 export function memberBlockText(b: MemberBlock): string {

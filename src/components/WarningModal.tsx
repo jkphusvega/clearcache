@@ -11,6 +11,9 @@
 // M4b: a row with an app data note shows the note and the save hint, and never offers "다시 묻지
 // 않기" (audit P-2). Save-like files make it the strong kind, naming them. A vendor row shows what
 // it would take along, a row inside a noted unit shows that unit's note (M4b audit P-2).
+// M5: an AI row says the AI judged it, with its source and restore hint, and never offers "다시
+// 묻지 않기" (audit P-4). A row holding a folder the AI called user data is the strong kind,
+// naming that folder (audit P-2).
 import { useRef, useState } from "react";
 import type { FlatNode } from "../types";
 import { formatBytes, formatDate } from "../lib/format";
@@ -18,7 +21,7 @@ import { reasonLine } from "../lib/grade";
 import { appLinkLine, noteAbove, PLAYER_PREFS_HINT, SAVE_HINT, saveText, vendorDetail, vendorSaveText } from "../lib/apps";
 import { alwaysAsks } from "../lib/selection";
 import { RESTORABLE_LINE } from "../lib/quarantine";
-import { AI_WARNING_LINE, aiSourceLabel } from "../lib/ai";
+import { AI_WARNING_LINE, aiSourceLabel, aiUserDataInside } from "../lib/ai";
 import { Dialog, PRIMARY, SECONDARY } from "./Dialog";
 
 interface Props {
@@ -43,6 +46,7 @@ export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfi
   const link = node.app_link ?? above?.app_link;
   const vendor = node.app_vendor;
   const saves = saveText(link) ?? vendorSaveText(vendor);
+  const inner = aiUserDataInside(nodes, node);
   const title =
     repo != null
       ? "안에 git 저장소가 있는 폴더입니다"
@@ -54,7 +58,9 @@ export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfi
             ? "여러 앱의 데이터가 든 회사 폴더입니다"
             : v?.source === "ai"
               ? "AI가 판정한 폴더입니다"
-              : kind === "strong" || v?.grade === "user_data"
+              : inner != null
+                ? "안에 사용자 데이터가 있는 폴더입니다"
+                : kind === "strong" || v?.grade === "user_data"
               ? "사용자 데이터로 판정된 폴더입니다"
               : "ClearCache가 판단하지 못한 폴더입니다";
   const aboveName = above?.path.split("\\").pop();
@@ -75,7 +81,9 @@ export function WarningModal({ node, nodes, kind, rulesFailed, onCancel, onConfi
         ? `안에 git 저장소가 있습니다: ${repo}`
         : saves != null
           ? `${saves}. 지우면 다시 설치해도 이어서 할 수 없습니다`
-          : "사용자 데이터로 고정된 폴더입니다";
+          : inner != null
+            ? `안에 AI가 사용자 데이터로 본 폴더가 있습니다: ${inner.path}`
+            : "사용자 데이터로 고정된 폴더입니다";
   const exts = node.top_exts.map((e) => `${e.ext} ${formatBytes(e.bytes)}`).join(", ");
   const canSelect = kind === "normal" || confirmed;
 

@@ -141,6 +141,26 @@ describe("WarningModal on an AI row (E2)", () => {
     expect(screen.getByText(AI_WARNING_LINE)).toBeTruthy();
     expect(screen.getByText("AI(기록, 2일 전)")).toBeTruthy();
     expect(screen.getByText("런처가 다시 받습니다")).toBeTruthy();
-    expect(screen.getByText("이번 스캔 동안 다시 묻지 않기")).toBeTruthy();
+    // Audit M5 P-4: an AI row asks every time, so no "다시 묻지 않기".
+    expect(screen.queryByText("이번 스캔 동안 다시 묻지 않기")).toBeNull();
+  });
+
+  it("names the folder the AI called user data inside (audit M5 P-2)", async () => {
+    const user = userEvent.setup();
+    const parent = makeNode({ id: 1, verdict: makeVerdict({ source: "ai", grade: "safe", reason: "빌드: 다시 만듦" }) });
+    const photos = makeNode({
+      id: 2,
+      parent_id: 1,
+      path: "C:\\work\\RAW",
+      verdict: makeVerdict({ source: "ai", grade: "user_data" }),
+    });
+    const onConfirm = vi.fn();
+    render(<WarningModal node={parent} nodes={[parent, photos]} kind="strong" rulesFailed={false} onCancel={vi.fn()} onConfirm={onConfirm} />);
+    expect(screen.getByText("안에 AI가 사용자 데이터로 본 폴더가 있습니다: C:\\work\\RAW")).toBeTruthy();
+    const select = screen.getByRole("button", { name: "선택" }) as HTMLButtonElement;
+    expect(select.disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(select);
+    expect(onConfirm).toHaveBeenCalledWith(false);
   });
 });
