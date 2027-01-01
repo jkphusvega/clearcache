@@ -167,8 +167,9 @@ fn retry_wait(r: &Reply) -> Option<Duration> {
         .iter()
         .filter_map(|d| d["retryDelay"].as_str())
         .filter_map(|s| s.strip_suffix('s')?.parse::<f64>().ok())
-        .find(|s| s.is_finite() && *s >= 0.0)
-        .map(Duration::from_secs_f64)
+        // Too big, negative or NaN is no wait at all (that 429 stops the run): a server reply
+        // must never panic the app (audit M5 P-3).
+        .find_map(|s| Duration::try_from_secs_f64(s).ok())
 }
 
 /// One batch's result: every sent id answered, or the reply could not be read (its folders
@@ -245,14 +246,18 @@ pub fn run(
 pub enum KeyCheck {
     Ok,
     Refused,
+    /// No reply at all (network, TLS, timeout).
     Unreachable,
+    /// Google answered with another status: 404 (the model is gone), 429 (quota), 5xx.
+    Status(u16),
 }
 
 pub fn check_key(t: &dyn Transport, key: &str) -> KeyCheck {
     match t.get(&model_url(), key) {
         Ok(r) if r.status == 200 => KeyCheck::Ok,
         Ok(r) if bad_key(&r) => KeyCheck::Refused,
-        _ => KeyCheck::Unreachable,
+        Ok(r) => KeyCheck::Status(r.status),
+        Err(_) => KeyCheck::Unreachable,
     }
 }
 
@@ -520,8 +525,33 @@ pub(crate) mod tests {
         assert_eq!(check_key(&t, "k"), KeyCheck::Refused);
         let t = FakeTransport::new(vec![Err(NetError::Connect)]);
         assert_eq!(check_key(&t, "k"), KeyCheck::Unreachable);
-        let t = FakeTransport::new(vec![ok(500, "{}".into())]);
-        assert_eq!(check_key(&t, "k"), KeyCheck::Unreachable);
+        for code in [404, 429, 500] {
+            let t = FakeTransport::new(vec![ok(code, "{}".into())]);
+            assert_eq!(check_key(&t, "k"), KeyCheck::Status(code));
+        }
+    }
+
+    /// Audit M5 P-3: a `retryDelay` too big for a `Duration` (or negative, or NaN) is no
+    /// wait at all: the run stops on quota and never panics (release builds abort on panic).
+    #[test]
+    fn m5_a_huge_retry_delay_stops_without_panic() {
+        for delay in ["1e20s", "-5s", "NaNs", "infs"] {
+            let body = json!({"error":{"details":[{"retryDelay": delay}]}}).to_string();
+            let t = FakeTransport::new(vec![ok(429, body)]);
+            let never = || false;
+            let wait = |_| true;
+            let r = Run {
+                transport: &t,
+                key: "k",
+                cancelled: &never,
+                wait: &wait,
+            };
+            assert_eq!(
+                run(&r, &items(1), &mut |_, _, _| {}),
+                Err(Stop::Quota),
+                "{delay}"
+            );
+        }
     }
 
     /// E8: the agent ignores `HTTPS_PROXY`, follows no redirect and reads every status.

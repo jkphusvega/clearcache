@@ -103,7 +103,10 @@ async fn run_scan(
             let now = quarantine::store::now_unix();
             if !ai::candidates(&result).is_empty() {
                 if let Some(c) = Cache::open(&p, now) {
-                    ai::apply_cached(&mut result, &c, now);
+                    let n = ai::apply_cached(&mut result, &c, now);
+                    if n > 0 {
+                        scan::append_log_line(&job::cached_line(n, now.max(0) as u64));
+                    }
                 }
             }
         }

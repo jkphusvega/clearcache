@@ -264,7 +264,7 @@ fn m5_run_puts_answers_on_rows_and_moves_end_row_bytes() {
     // Both answers cached under the folders' keys.
     let key = cache::key(&n.path);
     assert!(cache
-        .get(&key, MODEL, n.tree_bytes, n.files.unwrap(), 1_800_000_000)
+        .get(&key, MODEL, &cache::Seen::of(&n), 1_800_000_000)
         .is_some());
     assert_eq!(fx.kinds(), ["verdicts", "ai_progress", "ai_done"]);
 
@@ -292,8 +292,7 @@ fn m5_ai_rows_are_never_checked_by_default() {
             &cache::key(&n.path),
             MODEL,
             &a,
-            n.tree_bytes,
-            n.files.unwrap(),
+            &cache::Seen::of(n),
             now - 2 * 86_400,
         );
         assert_eq!(super::super::apply_cached(r, &cache, now), 1);
@@ -394,8 +393,7 @@ fn m5_missing_answers_and_refusals_leave_rows_as_they_were() {
         .get(
             &cache::key(&s.path),
             MODEL,
-            s.tree_bytes,
-            s.files.unwrap(),
+            &cache::Seen::of(&s),
             1_800_000_000
         )
         .is_none());
@@ -427,6 +425,7 @@ fn m5_log_line_has_counts_only() {
         log_line(&d, 42),
         "42 ai judged=3 missing=1 unreadable=0 stop=network\n"
     );
+    assert_eq!(cached_line(5, 42), "42 ai cached=5\n");
 }
 
 #[test]
@@ -438,4 +437,86 @@ fn m5_rows_inside_app_data_stay_home() {
             Some(crate::core::apps::link::AppLink::Unknown { why: "test".into() });
     });
     assert_eq!(preview(&fx.session, fx.gen, None).unwrap_err(), NOTHING);
+}
+
+#[test]
+fn m5_rows_holding_app_data_stay_home() {
+    // Audit M5 P-1: `stuff` holds `big`, which carries an app data note (or a vendor
+    // folder note). `stuff` would carry it off and send its name, so neither goes, and a
+    // cached verdict does not land on `stuff` either.
+    for vendor in [false, true] {
+        let fx = scan(|r| {
+            let id = ai_id(r, r"stuff\big") as usize;
+            if vendor {
+                r.nodes[id].app_vendor = Some(crate::core::apps::link::VendorSummary {
+                    units: 1,
+                    no_trace: 1,
+                    installed: 0,
+                    save_files: 2,
+                });
+            } else {
+                r.nodes[id].app_link =
+                    Some(crate::core::apps::link::AppLink::Unknown { why: "test".into() });
+            }
+            let cache = Cache::in_memory();
+            let s = &r.nodes[ai_id(r, "stuff") as usize];
+            let a = Answer {
+                grade: Grade::Safe,
+                name: "게임 캐시".into(),
+                reason: "다시 만듦".into(),
+                restore_hint: String::new(),
+                confidence: 0.99,
+                answered: true,
+            };
+            cache.put(
+                &cache::key(&s.path),
+                MODEL,
+                &a,
+                &cache::Seen::of(s),
+                1_800_000_000,
+            );
+            assert_eq!(super::super::apply_cached(r, &cache, 1_800_000_000), 0);
+        });
+        assert_eq!(preview(&fx.session, fx.gen, None).unwrap_err(), NOTHING);
+        assert_eq!(
+            fx.node("stuff").verdict.unwrap().source,
+            VerdictSource::None
+        );
+    }
+}
+
+#[test]
+fn m5_a_new_scan_runs_while_the_old_call_is_out() {
+    // Audit M5 P-5: the old scan's run is cancelled by the new scan; it must not hold up the
+    // new scan's preview and run, and its end must not clear the new run's state.
+    let fx = scan(|_| {});
+    let p = preview(&fx.session, fx.gen, None).unwrap();
+    let old = claim(&fx.session, fx.gen, p.seq).unwrap();
+    let r = fx.session.result().unwrap();
+    let g2 = fx.session.try_begin(None).unwrap();
+    let gen2 = g2.generation;
+    assert!(fx.session.set_result(gen2, r));
+    drop(g2);
+    assert!(old.token().is_cancelled());
+    let p2 = preview(&fx.session, gen2, None).unwrap();
+    let new = claim(&fx.session, gen2, p2.seq).unwrap();
+    drop(old);
+    // Still running: the new scan's run is the one counted.
+    assert_eq!(preview(&fx.session, gen2, None).unwrap_err(), RUNNING);
+    cancel(&fx.session);
+    assert!(new.token().is_cancelled());
+    drop(new);
+    assert!(preview(&fx.session, gen2, None).is_ok());
+}
+
+#[test]
+fn m5_the_scan_cancel_button_leaves_the_ai_run() {
+    // Audit M5 P-6: [계산 취소] stops accounting, not the AI run; [취소] and a new scan do.
+    let fx = scan(|_| {});
+    let p = preview(&fx.session, fx.gen, None).unwrap();
+    let c = claim(&fx.session, fx.gen, p.seq).unwrap();
+    fx.session.cancel();
+    assert!(!c.token().is_cancelled());
+    cancel(&fx.session);
+    assert!(c.token().is_cancelled());
 }

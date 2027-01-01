@@ -3,8 +3,9 @@
 //! (E12). Nothing here is needed: without the file the app judges again when asked.
 //!
 //! A verdict is used again only for the same folder (path, case folded), the same model, at
-//! most 30 days old, and while the folder's size and file count are both within half to twice
-//! what they were when it was judged.
+//! most 30 days old, while the folder's size and file count are both within half to twice what
+//! they were when it was judged, and while its biggest extension is the same (a build folder
+//! replaced by videos of a similar size is judged again; audit M5 P-7).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +17,7 @@ use crate::core::paths;
 use crate::core::rules::Grade;
 
 pub const MAX_AGE_SECS: i64 = 30 * 86_400;
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE verdicts (
@@ -29,10 +30,11 @@ CREATE TABLE verdicts (
     confidence REAL NOT NULL,
     size INTEGER NOT NULL,
     files INTEGER NOT NULL,
+    top_ext TEXT NOT NULL,
     judged_at INTEGER NOT NULL,
     PRIMARY KEY (path, model)
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 ";
 
 /// `%LOCALAPPDATA%\ClearCache\ai-cache.db`; debug builds use `ai-cache-debug.db`.
@@ -52,6 +54,29 @@ pub fn default_path() -> Option<PathBuf> {
 /// The cache key of a folder path: separators, verbatim prefix and case folded away.
 pub fn key(path: &str) -> String {
     paths::norm(Path::new(path))
+}
+
+/// What a folder looked like, to tell whether an old verdict still fits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub size: u64,
+    pub files: u64,
+    /// The extension holding the most bytes, lower case; empty when there is none.
+    pub top_ext: String,
+}
+
+impl Seen {
+    pub fn of(n: &crate::core::scan::FlatNode) -> Seen {
+        Seen {
+            size: n.tree_bytes,
+            files: n.files.unwrap_or(0),
+            top_ext: n
+                .top_exts
+                .first()
+                .map(|e| e.ext.to_lowercase())
+                .unwrap_or_default(),
+        }
+    }
 }
 
 /// A cached verdict and how many whole days ago it was made.
@@ -135,13 +160,12 @@ impl Cache {
         );
     }
 
-    /// The verdict for `key` and `model` if it may be used for a folder of `size` bytes and
-    /// `files` files now.
-    pub fn get(&self, key: &str, model: &str, size: u64, files: u64, now: i64) -> Option<Hit> {
+    /// The verdict for `key` and `model` if it may be used for the folder as it is `now`.
+    pub fn get(&self, key: &str, model: &str, now_seen: &Seen, now: i64) -> Option<Hit> {
         let row = self
             .conn
             .query_row(
-                "SELECT grade, name, reason, restore_hint, confidence, size, files, judged_at
+                "SELECT grade, name, reason, restore_hint, confidence, size, files, judged_at, top_ext
                  FROM verdicts WHERE path = ?1 AND model = ?2",
                 params![key, model],
                 |r| {
@@ -154,16 +178,19 @@ impl Cache {
                         r.get::<_, i64>(5)?,
                         r.get::<_, i64>(6)?,
                         r.get::<_, i64>(7)?,
+                        r.get::<_, String>(8)?,
                     ))
                 },
             )
             .optional()
             .ok()??;
-        let (grade, name, reason, restore_hint, confidence, then_size, then_files, at) = row;
+        let (grade, name, reason, restore_hint, confidence, then_size, then_files, at, then_ext) =
+            row;
         let age = now - at;
         if !(0..=MAX_AGE_SECS).contains(&age)
-            || !near(size, then_size.max(0) as u64)
-            || !near(files, then_files.max(0) as u64)
+            || !near(now_seen.size, then_size.max(0) as u64)
+            || !near(now_seen.files, then_files.max(0) as u64)
+            || now_seen.top_ext != then_ext
         {
             return None;
         }
@@ -182,15 +209,16 @@ impl Cache {
 
     /// Keeps a real answer (one the AI gave, not a "missing from the reply" stand-in). Returns
     /// whether it was written; a failed write only means the folder is asked about again.
-    pub fn put(&self, key: &str, model: &str, a: &Answer, size: u64, files: u64, now: i64) -> bool {
+    pub fn put(&self, key: &str, model: &str, a: &Answer, seen: &Seen, now: i64) -> bool {
         if !a.answered {
             return false;
         }
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO verdicts
-                 (path, model, grade, name, reason, restore_hint, confidence, size, files, judged_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (path, model, grade, name, reason, restore_hint, confidence, size, files, top_ext,
+                  judged_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     key,
                     model,
@@ -199,8 +227,9 @@ impl Cache {
                     a.reason,
                     a.restore_hint,
                     a.confidence,
-                    i(size),
-                    i(files),
+                    i(seen.size),
+                    i(seen.files),
+                    seen.top_ext,
                     now
                 ],
             )
@@ -266,6 +295,14 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
     const M: &str = "gemini-3.8-flash";
 
+    fn s(size: u64, files: u64) -> Seen {
+        Seen {
+            size,
+            files,
+            top_ext: ".bin".into(),
+        }
+    }
+
     fn answer() -> Answer {
         Answer {
             grade: Grade::LikelySafe,
@@ -281,13 +318,13 @@ mod tests {
     fn m5_cache_round_trip_and_days() {
         let c = Cache::in_memory();
         let k = key(r"C:\Games\Launcher\cache");
-        assert!(c.put(&k, M, &answer(), 2_000, 10, NOW - 3 * 86_400 - 5));
-        let hit = c.get(&k, M, 2_000, 10, NOW).unwrap();
+        assert!(c.put(&k, M, &answer(), &s(2_000, 10), NOW - 3 * 86_400 - 5));
+        let hit = c.get(&k, M, &s(2_000, 10), NOW).unwrap();
         assert_eq!(hit.answer, answer());
         assert_eq!(hit.days, 3);
         // Same folder written another way.
         assert!(c
-            .get(&key(r"c:/games/launcher/CACHE/"), M, 2_000, 10, NOW)
+            .get(&key(r"c:/games/launcher/CACHE/"), M, &s(2_000, 10), NOW)
             .is_some());
     }
 
@@ -295,13 +332,15 @@ mod tests {
     fn m5_cache_misses_other_model_old_or_changed_folders() {
         let c = Cache::in_memory();
         let k = key(r"C:\x\big");
-        c.put(&k, M, &answer(), 1_000, 100, NOW);
-        assert!(c.get(&k, "other-model", 1_000, 100, NOW).is_none());
-        assert!(c.get(&key(r"C:\x\other"), M, 1_000, 100, NOW).is_none());
+        c.put(&k, M, &answer(), &s(1_000, 100), NOW);
+        assert!(c.get(&k, "other-model", &s(1_000, 100), NOW).is_none());
+        assert!(c.get(&key(r"C:\x\other"), M, &s(1_000, 100), NOW).is_none());
         // 30 days is still fine, a second more is not; a verdict from the future is not used.
-        assert!(c.get(&k, M, 1_000, 100, NOW + MAX_AGE_SECS).is_some());
-        assert!(c.get(&k, M, 1_000, 100, NOW + MAX_AGE_SECS + 1).is_none());
-        assert!(c.get(&k, M, 1_000, 100, NOW - 1).is_none());
+        assert!(c.get(&k, M, &s(1_000, 100), NOW + MAX_AGE_SECS).is_some());
+        assert!(c
+            .get(&k, M, &s(1_000, 100), NOW + MAX_AGE_SECS + 1)
+            .is_none());
+        assert!(c.get(&k, M, &s(1_000, 100), NOW - 1).is_none());
         // Size and file count within half to twice.
         for (size, files, ok) in [
             (500, 100, true),
@@ -314,11 +353,23 @@ mod tests {
             (1_000, 201, false),
         ] {
             assert_eq!(
-                c.get(&k, M, size, files, NOW).is_some(),
+                c.get(&k, M, &s(size, files), NOW).is_some(),
                 ok,
                 "{size} {files}"
             );
         }
+        // Audit M5 P-7: the biggest extension must be the same (a build folder of `.bin`
+        // replaced by videos of a similar size is judged again).
+        let videos = Seen {
+            top_ext: ".mp4".into(),
+            ..s(1_000, 100)
+        };
+        assert!(c.get(&k, M, &videos, NOW).is_none());
+        let none = Seen {
+            top_ext: String::new(),
+            ..s(1_000, 100)
+        };
+        assert!(c.get(&k, M, &none, NOW).is_none());
     }
 
     #[test]
@@ -329,20 +380,19 @@ mod tests {
             &k,
             M,
             &Answer::none("AI 응답에 이 폴더가 없었습니다."),
-            1,
-            1,
+            &s(1, 1),
             NOW
         ));
-        assert!(c.get(&k, M, 1, 1, NOW).is_none());
+        assert!(c.get(&k, M, &s(1, 1), NOW).is_none());
         // A newer answer replaces the old one.
-        c.put(&k, M, &answer(), 1, 1, NOW);
+        c.put(&k, M, &answer(), &s(1, 1), NOW);
         let unsure = Answer {
             grade: Grade::Unknown,
             reason: "AI도 확실하지 않음: 모름".into(),
             ..answer()
         };
-        c.put(&k, M, &unsure, 1, 1, NOW + 10);
-        assert_eq!(c.get(&k, M, 1, 1, NOW + 10).unwrap().answer, unsure);
+        c.put(&k, M, &unsure, &s(1, 1), NOW + 10);
+        assert_eq!(c.get(&k, M, &s(1, 1), NOW + 10).unwrap().answer, unsure);
     }
 
     #[test]
@@ -362,11 +412,10 @@ mod tests {
             &key(r"C:\x\old"),
             M,
             &answer(),
-            1,
-            1,
+            &s(1, 1),
             NOW - MAX_AGE_SECS - 1,
         );
-        c.put(&key(r"C:\x\new"), M, &answer(), 1, 1, NOW);
+        c.put(&key(r"C:\x\new"), M, &answer(), &s(1, 1), NOW);
         drop(c);
         let c = Cache::open(&path, NOW).unwrap();
         let n: i64 = c
@@ -374,7 +423,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM verdicts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1, "the old verdict is pruned on open");
-        assert!(c.get(&key(r"C:\x\new"), M, 1, 1, NOW).is_some());
+        assert!(c.get(&key(r"C:\x\new"), M, &s(1, 1), NOW).is_some());
         drop(c);
 
         // Not a database: made anew, empty.
@@ -384,7 +433,7 @@ mod tests {
         )
         .unwrap();
         let c = Cache::open(&path, NOW).unwrap();
-        assert!(c.get(&key(r"C:\x\new"), M, 1, 1, NOW).is_none());
+        assert!(c.get(&key(r"C:\x\new"), M, &s(1, 1), NOW).is_none());
         drop(c);
 
         // A database of another shape: made anew too.
@@ -395,6 +444,21 @@ mod tests {
             .unwrap();
         drop(other);
         let c = Cache::open(&path, NOW).unwrap();
-        assert!(c.put(&key(r"C:\x\new"), M, &answer(), 1, 1, NOW));
+        assert!(c.put(&key(r"C:\x\new"), M, &answer(), &s(1, 1), NOW));
+        drop(c);
+
+        // A cache of the previous version (no `top_ext`): made anew.
+        std::fs::remove_file(&path).unwrap();
+        let v1 = Connection::open(&path).unwrap();
+        v1.execute_batch(
+            "CREATE TABLE verdicts (path TEXT, model TEXT, grade TEXT, name TEXT, reason TEXT,
+             restore_hint TEXT, confidence REAL, size INTEGER, files INTEGER, judged_at INTEGER,
+             PRIMARY KEY (path, model)); PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(v1);
+        let c = Cache::open(&path, NOW).unwrap();
+        assert!(c.put(&key(r"C:\x\new"), M, &answer(), &s(1, 1), NOW));
+        assert!(c.get(&key(r"C:\x\new"), M, &s(1, 1), NOW).is_some());
     }
 }

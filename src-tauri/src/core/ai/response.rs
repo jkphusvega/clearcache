@@ -132,14 +132,14 @@ fn answer(r: &Value) -> Answer {
     }
 }
 
-/// One line of at most `max` characters: control and direction-override characters dropped
-/// (they could make the reason line show something other than what it holds), whitespace
-/// runs folded to one space.
+/// One line of at most `max` characters: control, direction-override and invisible format
+/// characters dropped (they could make the reason line show something other than what it
+/// holds), whitespace runs folded to one space.
 pub fn clean(s: &str, max: usize) -> String {
     let kept: String = s
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .filter(|c| !c.is_control() && !is_hidden(*c))
         .collect();
     let folded = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out: String = folded.chars().take(max).collect();
@@ -150,8 +150,12 @@ pub fn clean(s: &str, max: usize) -> String {
     out
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// Direction controls, and format characters that show nothing (zero-width, word joiner,
+/// byte order mark, soft hyphen, tag characters; audit M5 참고 2).
+fn is_hidden(c: char) -> bool {
+    matches!(c,
+        '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{00AD}' | '\u{180E}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 #[cfg(test)]
@@ -212,6 +216,12 @@ mod tests {
         assert!(long.reason.ends_with('…'));
         let name = one(with("name", json!("a\u{202E}b\u{0007}c\nd\te")));
         assert_eq!(name.name, "abc d e");
+        // Audit M5 참고 2: invisible format characters go too; Korean stays whole.
+        let hidden = one(with(
+            "name",
+            json!("안\u{200B}전\u{2060}\u{FEFF}\u{00AD}\u{E0041}\u{E0042}"),
+        ));
+        assert_eq!(hidden.name, "안전");
         assert_eq!(
             one(with("name", json!("x".repeat(100))))
                 .name

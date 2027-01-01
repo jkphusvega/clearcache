@@ -24,13 +24,21 @@ pub trait Clipboard {
     fn clear_if(&self, text: &str) -> Result<bool, String>;
 }
 
-/// A key's shape: 20 to 200 of `A-Z a-z 0-9 _ - .` once surrounding space is trimmed (older
-/// keys start `AIza`, newer ones `AQ.`). Nothing about the content is ever repeated back.
+/// A Gemini key's shape, once surrounding space is trimmed: `AIza` and 35 of
+/// `A-Z a-z 0-9 _ -` (39 in all), or the newer `AQ.` and then `A-Z a-z 0-9 _ - .` (20 to
+/// 200 in all). Anything else is never sent to Google: a token or file name copied by mistake
+/// would leave the device in the check (audit M5 P-8). Nothing about the content is ever
+/// repeated back.
 pub fn shape(s: &str) -> Option<&str> {
     let k = s.trim();
-    let ok = (20..=200).contains(&k.len())
-        && k.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+    let ok = if let Some(rest) = k.strip_prefix("AIza") {
+        rest.len() == 35 && rest.bytes().all(plain)
+    } else if let Some(rest) = k.strip_prefix("AQ.") {
+        (20..=200).contains(&k.len()) && rest.bytes().all(|b| plain(b) || b == b'.')
+    } else {
+        false
+    };
     ok.then_some(k)
 }
 
@@ -52,7 +60,8 @@ pub fn save_from_clipboard(
         .map_err(|_| "클립보드를 읽지 못했습니다. 다시 누르세요.".to_string())?
         .ok_or_else(|| "클립보드에 글자가 없습니다. API 키를 복사한 뒤 누르세요.".to_string())?;
     let key = shape(&text).ok_or_else(|| {
-        "클립보드의 내용이 API 키 모양이 아닙니다. 키만 복사해 주세요.".to_string()
+        "클립보드의 내용이 Gemini API 키 모양이 아닙니다(AIza… 또는 AQ.…). 키만 복사해 주세요."
+            .to_string()
     })?;
     match client::check_key(net, key) {
         KeyCheck::Ok => {}
@@ -63,6 +72,20 @@ pub fn save_from_clipboard(
             return Err(
                 "키를 확인하지 못했습니다(인터넷 연결을 확인하세요). 저장하지 않았습니다.".into(),
             )
+        }
+        KeyCheck::Status(404) => {
+            return Err(format!(
+                "Google에서 모델({})을 찾지 못했습니다. 앱을 업데이트해야 할 수 있습니다. 저장하지 않았습니다.",
+                super::request::MODEL
+            ))
+        }
+        KeyCheck::Status(429) => {
+            return Err("요청 한도에 걸렸습니다. 잠시 뒤 다시 누르세요. 저장하지 않았습니다.".into())
+        }
+        KeyCheck::Status(code) => {
+            return Err(format!(
+                "키를 확인하지 못했습니다(Google 응답 {code}). 저장하지 않았습니다."
+            ))
         }
     }
     store
@@ -287,6 +310,14 @@ pub(crate) mod tests {
             "AIzaSyA 0123456789abcdefghijklmnop",
             "AIzaSyA/0123456789abcdefghijklmnop",
             "AIzaSyA:0123456789abcdefghijklmnop",
+            // Audit M5 P-8: other secrets and file names of a similar look never go out.
+            "AIzaSyA-0123456789abcdefghijklmnopqrs",
+            "AIzaSyA.0123456789abcdefghijklmnopqrst",
+            "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB",
+            "sk-proj-0123456789abcdefghijklmnop",
+            "contract.Hong_Gildong.2026-final.docx",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJlX19fX19f",
+            "AQ.short",
             "그냥 복사한 아무 글자입니다 그냥 복사한 아무 글자",
             &format!("{KEY}\n{KEY}"),
         ] {

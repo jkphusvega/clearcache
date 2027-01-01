@@ -43,6 +43,11 @@ impl CancelToken {
     pub fn progress(&self) -> &Progress {
         &self.0
     }
+
+    /// Whether both are the same flag.
+    pub fn same(&self, other: &CancelToken) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// The current scan's background state.
@@ -51,6 +56,8 @@ struct Current {
     /// The walk's and M2 accounting's progress and cancel flag.
     progress: Arc<Progress>,
     jobs: Vec<CancelToken>,
+    /// AI runs (M5): a new scan stops them, [계산 취소] does not (audit M5 P-6).
+    ai_jobs: Vec<CancelToken>,
     sink: Option<Arc<dyn EventSink>>,
 }
 
@@ -128,11 +135,15 @@ impl ScanSession {
             let mut cur = self.current.lock().unwrap();
             if let Some(old) = cur.take() {
                 old.cancel_all();
+                for j in &old.ai_jobs {
+                    j.cancel();
+                }
             }
             *cur = Some(Current {
                 generation,
                 progress: progress.clone(),
                 jobs: Vec::new(),
+                ai_jobs: Vec::new(),
                 sink,
             });
         }
@@ -199,6 +210,17 @@ impl ScanSession {
         c.jobs.retain(|j| !j.is_cancelled());
         let token = CancelToken::default();
         c.jobs.push(token.clone());
+        Some(token)
+    }
+
+    /// A cancel token for an AI run of `generation` (M5): cancelled by the next scan, not by
+    /// the cancel button (`cancel`), which stops the walk and accounting only.
+    pub fn register_ai_job(&self, generation: u64) -> Option<CancelToken> {
+        let mut cur = self.current.lock().unwrap();
+        let c = cur.as_mut().filter(|c| c.generation == generation)?;
+        c.ai_jobs.retain(|j| !j.is_cancelled());
+        let token = CancelToken::default();
+        c.ai_jobs.push(token.clone());
         Some(token)
     }
 

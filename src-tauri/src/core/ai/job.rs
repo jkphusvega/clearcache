@@ -2,7 +2,7 @@
 //! new one replaces the old, and [보내기] sends only the preview its number names, exactly as
 //! shown. Answers land only on rows still waiting for one; a new scan cancels the run.
 //!
-//! Lock order: `ScanSession::ai`, then the session's `current` (`register_job`). The result
+//! Lock order: `ScanSession::ai`, then the session's `current` (`register_ai_job`). The result
 //! lock is never taken while `ai` is held.
 
 use std::sync::Arc;
@@ -28,8 +28,16 @@ pub const NOTHING: &str = "AI에 보낼 폴더가 없습니다.";
 pub struct AiState {
     next_seq: u64,
     preview: Option<Prepared>,
-    /// The running AI job's cancel flag.
-    running: Option<CancelToken>,
+    /// The running AI job: its scan and cancel flag. A run of an older scan was cancelled by
+    /// the new scan and can no longer land, so it does not hold up the new scan's run (audit
+    /// M5 P-5).
+    running: Option<(u64, CancelToken)>,
+}
+
+impl AiState {
+    fn running_for(&self, generation: u64) -> bool {
+        self.running.as_ref().is_some_and(|(g, _)| *g == generation)
+    }
 }
 
 struct Prepared {
@@ -44,8 +52,7 @@ struct Prepared {
 struct Row {
     id: u32,
     key: String,
-    size: u64,
-    files: u64,
+    seen: cache::Seen,
 }
 
 /// What the preview window shows: exactly the items [보내기] sends (D8).
@@ -64,7 +71,7 @@ pub fn preview(
     generation: u64,
     user: Option<&str>,
 ) -> Result<AiPreview, String> {
-    if session.ai.lock().unwrap().running.is_some() {
+    if session.ai.lock().unwrap().running_for(generation) {
         return Err(RUNNING.into());
     }
     let (rows, items): (Vec<Row>, Vec<AiItem>) = session
@@ -77,8 +84,7 @@ pub fn preview(
                     let row = Row {
                         id,
                         key: cache::key(&n.path),
-                        size: n.tree_bytes,
-                        files: n.files.unwrap_or(0),
+                        seen: cache::Seen::of(n),
                     };
                     (row, request::item(format!("f{}", k + 1), n, user))
                 })
@@ -89,7 +95,7 @@ pub fn preview(
         return Err(NOTHING.into());
     }
     let mut ai = session.ai.lock().unwrap();
-    if ai.running.is_some() {
+    if ai.running_for(generation) {
         return Err(RUNNING.into());
     }
     ai.next_seq += 1;
@@ -129,7 +135,15 @@ impl Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        self.session.ai.lock().unwrap().running = None;
+        let mut ai = self.session.ai.lock().unwrap();
+        // A newer scan's run may have started meanwhile: leave it be.
+        if ai
+            .running
+            .as_ref()
+            .is_some_and(|(_, t)| t.same(&self.token))
+        {
+            ai.running = None;
+        }
     }
 }
 
@@ -140,7 +154,7 @@ pub fn claim(session: &Arc<ScanSession>, generation: u64, seq: u64) -> Result<Cl
         return Err(JOB_RUNNING.into());
     }
     let mut ai = session.ai.lock().unwrap();
-    if ai.running.is_some() {
+    if ai.running_for(generation) {
         return Err(RUNNING.into());
     }
     if !ai
@@ -151,10 +165,10 @@ pub fn claim(session: &Arc<ScanSession>, generation: u64, seq: u64) -> Result<Cl
         return Err(PREVIEW_CHANGED.into());
     }
     let token = session
-        .register_job(generation)
+        .register_ai_job(generation)
         .ok_or_else(|| STALE.to_string())?;
     let p = ai.preview.take().expect("checked");
-    ai.running = Some(token.clone());
+    ai.running = Some((generation, token.clone()));
     Ok(Claim {
         session: session.clone(),
         generation,
@@ -166,7 +180,7 @@ pub fn claim(session: &Arc<ScanSession>, generation: u64, seq: u64) -> Result<Cl
 
 /// [취소]: the run stops once the call in flight returns; answers already in stay.
 pub fn cancel(session: &ScanSession) {
-    if let Some(t) = &session.ai.lock().unwrap().running {
+    if let Some((_, t)) = &session.ai.lock().unwrap().running {
         t.cancel();
     }
 }
@@ -225,7 +239,7 @@ pub fn run(
                             continue;
                         }
                         if let Some(c) = cache {
-                            c.put(&row.key, MODEL, &a, row.size, row.files, now);
+                            c.put(&row.key, MODEL, &a, &row.seen, now);
                         }
                         answers.push((row.id, a, None));
                     }
@@ -293,6 +307,12 @@ pub fn log_line(d: &AiDone, ts: u64) -> String {
         d.unreadable,
         d.stop.unwrap_or("-")
     )
+}
+
+/// The scan log line for verdicts the cache put back at scan end (D13, audit M5 P-9): a
+/// count only.
+pub fn cached_line(n: usize, ts: u64) -> String {
+    format!("{ts} ai cached={n}\n")
 }
 
 #[cfg(test)]

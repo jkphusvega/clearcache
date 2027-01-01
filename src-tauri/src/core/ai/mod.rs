@@ -52,27 +52,37 @@ pub fn candidate(n: &FlatNode) -> bool {
 }
 
 /// The ids of the rows the AI may judge, in the table's order. A row inside an app data
-/// candidate is that app's data too, so it stays "모름" (M4b).
+/// candidate is that app's data too, and a row holding one would carry it off with it (and
+/// send its name among the subfolders), so both stay "모름" (M4b; audit M5 P-1).
 pub fn candidates(r: &ScanResult) -> Vec<u32> {
-    let below = below_app(r);
+    let near = near_app(r);
     r.nodes
         .iter()
-        .filter(|n| candidate(n) && !below[n.id as usize])
+        .filter(|n| candidate(n) && !near[n.id as usize])
         .map(|n| n.id)
         .collect()
 }
 
-/// For each row: some folder above it carries an app data note. Parents come before their
-/// rows in the list (tidy's order).
-fn below_app(r: &ScanResult) -> Vec<bool> {
+/// For each row: a folder above or below it carries an app data note. Parents come before
+/// their rows in the list (tidy's order), so one pass down marks "below" and one pass up marks
+/// "holds".
+fn near_app(r: &ScanResult) -> Vec<bool> {
+    let noted = |n: &FlatNode| n.app_link.is_some() || n.app_vendor.is_some();
     let mut below = vec![false; r.nodes.len()];
     for n in &r.nodes {
         if let Some(p) = n.parent_id.and_then(|p| r.nodes.get(p as usize)) {
-            below[n.id as usize] =
-                below[p.id as usize] || p.app_link.is_some() || p.app_vendor.is_some();
+            below[n.id as usize] = below[p.id as usize] || noted(p);
         }
     }
-    below
+    let mut holds = vec![false; r.nodes.len()];
+    for n in r.nodes.iter().rev() {
+        if let Some(p) = n.parent_id {
+            if holds[n.id as usize] || noted(n) {
+                holds[p as usize] = true;
+            }
+        }
+    }
+    below.iter().zip(&holds).map(|(b, h)| *b || *h).collect()
 }
 
 /// What the AI said about a row besides its verdict, for the screen (D10).
@@ -110,7 +120,7 @@ pub fn reason_line(a: &Answer) -> String {
 /// a stand-in answer (`answered` false) changes nothing. An end row's bytes move to its new
 /// column in the strip (E3); a row with rows below is not summed in any column.
 pub fn apply(r: &mut ScanResult, answers: &[(u32, Answer, Option<i64>)]) -> Vec<VerdictUpdate> {
-    let below = below_app(r);
+    let near = near_app(r);
     let mut has_child = vec![false; r.nodes.len()];
     for n in &r.nodes {
         if let Some(p) = n.parent_id {
@@ -123,7 +133,7 @@ pub fn apply(r: &mut ScanResult, answers: &[(u32, Answer, Option<i64>)]) -> Vec<
         let Some(n) = r.nodes.get_mut(i) else {
             continue;
         };
-        if !a.answered || !candidate(n) || below[i] {
+        if !a.answered || !candidate(n) || near[i] {
             continue;
         }
         let verdict = Verdict {
@@ -177,8 +187,7 @@ pub fn apply_cached(r: &mut ScanResult, c: &cache::Cache, now: i64) -> usize {
             let hit = c.get(
                 &cache::key(&n.path),
                 request::MODEL,
-                n.tree_bytes,
-                n.files.unwrap_or(0),
+                &cache::Seen::of(n),
                 now,
             )?;
             Some((id, hit.answer, Some(hit.days)))
