@@ -67,15 +67,13 @@ export function aiRows(nodes: FlatNode[]): FlatNode[] {
   return nodes.filter((n) => n.verdict?.source === "ai").sort((a, b) => b.tree_bytes - a.tree_bytes);
 }
 
-/** The bytes those rows free: a row below another listed row is already counted in it. */
-export function aiBytes(nodes: FlatNode[], rows: FlatNode[]): number {
-  const listed = new Set(rows.map((n) => n.id));
-  const parent = new Map(nodes.map((n) => [n.id, n.parent_id]));
-  const below = (id: number) => {
-    for (let p = parent.get(id) ?? null; p != null; p = parent.get(p) ?? null) if (listed.has(p)) return true;
-    return false;
-  };
-  return rows.filter((n) => !below(n.id)).reduce((s, n) => s + n.tree_bytes, 0);
+/** Total bytes of folders by path: one inside another listed folder is already counted in it
+ *  (a toolchain and the toolchains folder holding it are both sent and both judged). */
+export function outerBytes(folders: { path: string; bytes: number }[]): number {
+  const dirs = folders.map((f) => f.path.replace(/\\+$/, "").toLowerCase() + "\\");
+  return folders
+    .filter((_, i) => !dirs.some((d, j) => j !== i && dirs[i].startsWith(d) && dirs[i] !== d))
+    .reduce((s, f) => s + f.bytes, 0);
 }
 
 /** 0.87 → "87%". */

@@ -13,6 +13,7 @@ import {
   SENT_LINE,
   confidenceText,
   keyStatusText,
+  outerBytes,
   previewTitle,
   savedText,
   shareText,
@@ -94,7 +95,7 @@ export function AiPreviewDialog({
   onSend: () => void;
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
-  const bytes = preview.items.reduce((s, i) => s + i.size_bytes, 0);
+  const bytes = outerBytes(preview.items.map((i) => ({ path: i.path, bytes: i.size_bytes })));
   return (
     <Dialog title={previewTitle(preview.items.length, bytes)} initialFocus={cancel} onCancel={onCancel} wide>
       <p className="mt-2 text-xs text-fg-secondary">
@@ -147,7 +148,7 @@ export function AiResults({
   onClose,
 }: {
   rows: FlatNode[];
-  /** What they free together, nested rows counted once (`aiBytes`). */
+  /** What they free together, nested rows counted once (`outerBytes`). */
   bytes: number;
   onShow: (id: number) => void;
   onClose: () => void;
