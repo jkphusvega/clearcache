@@ -24,13 +24,13 @@ pub trait Clipboard {
     fn clear_if(&self, text: &str) -> Result<bool, String>;
 }
 
-/// A key's shape: 20 to 200 of `A-Z a-z 0-9 _ -` once surrounding space is trimmed. Nothing
-/// about the content is ever repeated back.
+/// A key's shape: 20 to 200 of `A-Z a-z 0-9 _ - .` once surrounding space is trimmed (older
+/// keys start `AIza`, newer ones `AQ.`). Nothing about the content is ever repeated back.
 pub fn shape(s: &str) -> Option<&str> {
     let k = s.trim();
     let ok = (20..=200).contains(&k.len())
         && k.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
     ok.then_some(k)
 }
 
@@ -278,12 +278,15 @@ pub(crate) mod tests {
     fn m5_key_shape() {
         assert_eq!(shape(KEY), Some(KEY));
         assert_eq!(shape(&format!("  {KEY}\r\n")), Some(KEY));
+        let newer = "AQ.Ab8RN6Jx0123456789abcdefghijklmnop_-";
+        assert_eq!(shape(newer), Some(newer));
         for bad in [
             "",
             "short_key_123",
             &"a".repeat(201),
             "AIzaSyA 0123456789abcdefghijklmnop",
-            "AIzaSyA.0123456789abcdefghijklmnop",
+            "AIzaSyA/0123456789abcdefghijklmnop",
+            "AIzaSyA:0123456789abcdefghijklmnop",
             "그냥 복사한 아무 글자입니다 그냥 복사한 아무 글자",
             &format!("{KEY}\n{KEY}"),
         ] {
