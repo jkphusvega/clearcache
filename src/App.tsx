@@ -40,8 +40,8 @@ import { asRestoreError, purgeOutcomeText, quarantineButton, quarantineTabText, 
 import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
 import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
-import { AiBar, AiPreviewDialog, AiSettings } from "./components/AiPanels";
-import { aiButton, aiDoneText, aiProgressText } from "./lib/ai";
+import { AiBar, AiPreviewDialog, AiResults, AiSettings } from "./components/AiPanels";
+import { aiButton, aiDoneText, aiProgressText, aiRows } from "./lib/ai";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
 
@@ -88,6 +88,7 @@ function App() {
   const [aiPreview, setAiPreview] = useState<AiPreview | null>(null);
   const [aiRun, setAiRun] = useState<{ done: number; total: number } | null>(null);
   const [aiLine, setAiLine] = useState<{ text: string; error: boolean } | null>(null);
+  const [aiResults, setAiResults] = useState(false);
   // Result events that arrive before get_scan_result returns.
   const pending = useRef<ResultEvent[] | null>(null);
   // Scan generations (D4): the newest seen (for progress) and the one on screen (for results).
@@ -167,6 +168,7 @@ function App() {
     setRefusal(null);
     setMoved(null);
     setAiPreview(null);
+    setAiResults(false);
     setAiRun(null);
     setAiLine(null);
     setPhase("walking");
@@ -349,6 +351,27 @@ function App() {
     }
   };
 
+  // [표에서 보기]: leave the filter, open every parent, then bring the row into view and mark it.
+  const showInTable = (id: number) => {
+    setAiResults(false);
+    setFilter(null);
+    if (result) {
+      const byId = new Map(result.nodes.map((n) => [n.id, n]));
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (let p = byId.get(id)?.parent_id ?? null; p != null; p = byId.get(p)?.parent_id ?? null) next.add(p);
+        return next;
+      });
+    }
+    requestAnimationFrame(() => {
+      const row = document.querySelector<HTMLElement>(`tr[data-node="${id}"]`);
+      if (!row) return;
+      row.scrollIntoView({ block: "center" });
+      row.classList.add("outline", "outline-2", "-outline-offset-2", "outline-focus");
+      setTimeout(() => row.classList.remove("outline", "outline-2", "-outline-offset-2", "outline-focus"), 2500);
+    });
+  };
+
   const openQuarantine = () => {
     setView("quarantine");
     setSeenOld(true);
@@ -378,7 +401,8 @@ function App() {
   const aiCandidates = result?.summary.ai_candidates ?? 0;
   const aiBusy = walking ? "스캔 중입니다" : job != null ? "격리 작업 중입니다" : null;
   const aiBtn = aiButton(aiStatus, aiCandidates, aiBusy);
-  const showAiBar = result != null && (aiCandidates > 0 || aiRun != null || aiLine != null);
+  const judged = useMemo(() => (result ? aiRows(result.nodes) : []), [result]);
+  const showAiBar = result != null && (aiCandidates > 0 || aiRun != null || aiLine != null || judged.length > 0);
 
   return (
     <div className="flex h-screen flex-col bg-canvas text-fg">
@@ -523,6 +547,7 @@ function App() {
             button={aiBtn}
             progress={aiRun ? aiProgressText(aiRun.done, aiRun.total) : null}
             line={aiLine}
+            results={judged.length > 0 ? { count: judged.length, onOpen: () => setAiResults(true) } : undefined}
             onStart={openAiPreview}
             onCancel={() => invoke("cancel_ai")}
           />
@@ -612,6 +637,7 @@ function App() {
           onClose={() => setSettings(false)}
         />
       )}
+      {aiResults && judged.length > 0 && <AiResults rows={judged} onShow={showInTable} onClose={() => setAiResults(false)} />}
       {aiPreview && <AiPreviewDialog preview={aiPreview} onCancel={() => setAiPreview(null)} onSend={sendAi} />}
       {modal && result && (
         <WarningModal

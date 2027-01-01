@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { AiBar, AiPreviewDialog, AiSettings } from "./AiPanels";
+import { AiBar, AiPreviewDialog, AiResults, AiSettings } from "./AiPanels";
 import { WarningModal } from "./WarningModal";
 import { FREE_TIER_LINE, AI_WARNING_LINE, NO_KEY_TOOLTIP } from "../lib/ai";
 import { makeNode, makeVerdict } from "../lib/testNodes";
@@ -84,6 +84,48 @@ describe("AiBar", () => {
     expect(screen.getByRole("status").textContent).toBe("AI 판정 중 (1/3)");
     await user.click(screen.getByRole("button", { name: "취소" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AiResults", () => {
+  it("shows what the AI said per row, starts on [닫기], [표에서 보기] names the row", async () => {
+    const user = userEvent.setup();
+    const onShow = vi.fn();
+    const onClose = vi.fn();
+    const rows = [
+      makeNode({
+        id: 4,
+        name: "ShaderCache",
+        path: "C:\\Users\\me\\Games\\ShaderCache",
+        tree_bytes: 3 * 2 ** 30,
+        verdict: makeVerdict({ source: "ai", grade: "safe", reason: "셰이더 캐시: 다시 만듭니다" }),
+        ai: { name: "셰이더 캐시", restore_hint: "게임이 다시 만듭니다", confidence: 0.91 },
+      }),
+    ];
+    render(<AiResults rows={rows} onShow={onShow} onClose={onClose} />);
+    expect(screen.getByRole("heading").textContent).toBe("AI 판정 결과 1개 (3.0 GB)");
+    expect(screen.getByText(AI_WARNING_LINE)).toBeTruthy();
+    expect(screen.getByText("셰이더 캐시: 다시 만듭니다")).toBeTruthy();
+    expect(screen.getByText("게임이 다시 만듭니다")).toBeTruthy();
+    expect(screen.getByText("91%")).toBeTruthy();
+    expect(screen.getByText("AI")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "닫기" }));
+    await user.click(screen.getByRole("button", { name: "표에서 보기" }));
+    expect(onShow).toHaveBeenCalledWith(4);
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the bar offers [결과 보기] only when rows were judged", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const { rerender } = render(<AiBar button={{ label: "AI로 판정" }} progress={null} line={null} onStart={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /결과 보기/ })).toBeNull();
+    rerender(
+      <AiBar button={{ label: "AI로 판정" }} progress={null} line={null} results={{ count: 22, onOpen }} onStart={vi.fn()} onCancel={vi.fn()} />,
+    );
+    await user.click(screen.getByRole("button", { name: "결과 보기 (22개)" }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });
 

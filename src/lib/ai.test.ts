@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { aiButton, aiDoneText, aiSourceLabel, keyStatusText, NO_KEY_TOOLTIP, savedText, shareText } from "./ai";
+import {
+  aiButton,
+  aiDoneText,
+  aiRows,
+  aiSourceLabel,
+  confidenceText,
+  keyStatusText,
+  NO_KEY_TOOLTIP,
+  savedText,
+  shareText,
+} from "./ai";
 import { sourceLabel } from "./grade";
 import { warningFor } from "./selection";
 import { applyEvent } from "./scanState";
@@ -7,6 +17,24 @@ import { makeNode, makeResult, makeSummary, makeVerdict } from "./testNodes";
 import type { AiStatus, CategoryTotal } from "../types";
 
 const KEY: AiStatus = { has_key: true, model: "gemini-3.8-flash", key_unreadable: false };
+
+describe("[결과 보기] rows", () => {
+  it("lists only AI verdicts, biggest first; confidence as a percent", () => {
+    const ai = (id: number, bytes: number) => makeNode({ id, tree_bytes: bytes, verdict: makeVerdict({ source: "ai" }) });
+    const nodes = [
+      makeNode({ id: 0, tree_bytes: 100 }),
+      ai(1, 5),
+      makeNode({ id: 2, tree_bytes: 50, verdict: makeVerdict({ source: "rule" }) }),
+      ai(3, 20),
+      makeNode({ id: 4, tree_bytes: 30, verdict: null }),
+    ];
+    expect(aiRows(nodes).map((n) => n.id)).toEqual([3, 1]);
+    expect(aiRows([nodes[0], nodes[2]])).toEqual([]);
+    expect(confidenceText(0.874)).toBe("87%");
+    expect(confidenceText(1.4)).toBe("100%");
+    expect(confidenceText(-1)).toBe("0%");
+  });
+});
 
 describe("AI source and warning (M5 D10, E2)", () => {
   it("labels AI verdicts, from the cache with their age", () => {

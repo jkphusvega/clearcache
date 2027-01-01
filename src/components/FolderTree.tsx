@@ -190,6 +190,7 @@ function Row({ node, path, depth, toggle, name, verdict, context, accent, filter
   const style = accent ? CATEGORY_STYLE[accent] : null;
   return (
     <tr
+      data-node={node.id}
       data-match={accent ? "true" : undefined}
       className={`border-t border-line-subtle align-top ${style ? style.tint : "hover:bg-row-hover"} ${context ? "text-fg-muted opacity-70" : ""}`}
     >

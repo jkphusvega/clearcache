@@ -1,7 +1,7 @@
 // Words for the AI classifier (M5). Which rows go, what is sent and what comes back are Rust's
 // (`core/ai`); the screen only shows them and sends ids, a generation and a preview number.
 
-import type { AiDone, AiNote, AiStatus } from "../types";
+import type { AiDone, AiNote, AiStatus, FlatNode } from "../types";
 import { formatBytes } from "./format";
 
 export const FREE_TIER_LINE =
@@ -60,6 +60,16 @@ export function aiDoneText(d: AiDone): string {
   if (d.unreadable > 0) parts.push(`읽지 못한 응답 ${d.unreadable}번`);
   const line = parts.join(" · ");
   return d.error ? `${line}. ${d.error}` : line;
+}
+
+/** Rows the AI judged (this run or the cache), biggest first: what [결과 보기] lists. */
+export function aiRows(nodes: FlatNode[]): FlatNode[] {
+  return nodes.filter((n) => n.verdict?.source === "ai").sort((a, b) => b.tree_bytes - a.tree_bytes);
+}
+
+/** 0.87 → "87%". */
+export function confidenceText(c: number): string {
+  return `${Math.round(Math.min(1, Math.max(0, c)) * 100)}%`;
 }
 
 export function shareText(exts: { ext: string; percent: number }[]): string {

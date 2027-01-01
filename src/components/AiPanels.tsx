@@ -3,13 +3,15 @@
 // the progress and the outcome. Every press sends ids, a generation or a preview number only;
 // the key is read and written by Rust and never reaches the screen.
 import { useRef, useState } from "react";
-import type { AiPreview, AiStatus } from "../types";
+import type { AiPreview, AiStatus, FlatNode } from "../types";
 import { formatBytes } from "../lib/format";
 import {
+  AI_WARNING_LINE,
   CLIPBOARD_HISTORY_LINE,
   FREE_TIER_LINE,
   KEY_HOW_LINE,
   SENT_LINE,
+  confidenceText,
   keyStatusText,
   previewTitle,
   savedText,
@@ -17,6 +19,7 @@ import {
   type AiButton,
 } from "../lib/ai";
 import { Dialog, PRIMARY, SECONDARY } from "./Dialog";
+import { VerdictCell } from "./GradeBadge";
 
 export function AiSettings({
   status,
@@ -136,11 +139,72 @@ export function AiPreviewDialog({
   );
 }
 
+/** [결과 보기]: every row the AI judged, with what it said; [표에서 보기] finds the row. */
+export function AiResults({
+  rows,
+  onShow,
+  onClose,
+}: {
+  rows: FlatNode[];
+  onShow: (id: number) => void;
+  onClose: () => void;
+}) {
+  const close = useRef<HTMLButtonElement>(null);
+  const bytes = rows.reduce((s, n) => s + n.tree_bytes, 0);
+  return (
+    <Dialog title={`AI 판정 결과 ${rows.length}개 (${formatBytes(bytes)})`} initialFocus={close} onCancel={onClose} wide>
+      <p className="mt-2 text-xs font-medium text-warn-fg">{AI_WARNING_LINE}</p>
+      <p className="mt-1 text-xs text-fg-secondary">AI가 판정한 행은 미리 고르지 않습니다. 표에서 직접 확인하고 고르세요.</p>
+      <div className="mt-3 min-h-0 flex-1 overflow-auto rounded border border-line">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 bg-surface-sunken text-fg-muted">
+            <tr>
+              <th className="px-2 py-1 font-medium">폴더</th>
+              <th className="px-2 py-1 text-right font-medium">크기</th>
+              <th className="px-2 py-1 font-medium">판정</th>
+              <th className="px-2 py-1 font-medium">복구 방법</th>
+              <th className="px-2 py-1 text-right font-medium">확신도</th>
+              <th className="px-2 py-1"><span className="sr-only">표에서 보기</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((n) => (
+              <tr key={n.id} className="border-t border-line align-top">
+                <td className="px-2 py-1.5">
+                  <div className="font-medium text-fg-body">{n.name}</div>
+                  <div className="break-all text-fg-muted">{n.path}</div>
+                </td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">{formatBytes(n.tree_bytes)}</td>
+                <td className="min-w-[14rem] px-2 py-1.5">
+                  {n.verdict && <VerdictCell verdict={n.verdict} reason={n.verdict.reason} ai={n.ai} />}
+                </td>
+                <td className="px-2 py-1.5 text-fg-body">{n.ai?.restore_hint || "—"}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{n.ai ? confidenceText(n.ai.confidence) : "—"}</td>
+                <td className="whitespace-nowrap px-2 py-1.5">
+                  <button type="button" onClick={() => onShow(n.id)} className={`${SECONDARY} !px-2 !py-0.5 !text-xs`}>
+                    표에서 보기
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-4 flex justify-end">
+        <button ref={close} type="button" onClick={onClose} className={SECONDARY}>
+          닫기
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
 /** Above the table: [AI로 판정 (N개)], or the run's progress with [취소], then its outcome. */
 export function AiBar({
   button,
   progress,
   line,
+  results,
   onStart,
   onCancel,
 }: {
@@ -148,6 +212,8 @@ export function AiBar({
   /** "AI 판정 중 (N/M)" while a run goes on. */
   progress: string | null;
   line: { text: string; error: boolean } | null;
+  /** Rows the AI judged, with [결과 보기]; absent when there are none. */
+  results?: { count: number; onOpen: () => void };
   onStart: () => void;
   onCancel: () => void;
 }) {
@@ -178,6 +244,11 @@ export function AiBar({
         <span className={line.error ? "text-warn-fg" : "text-fg-secondary"} role="status">
           {line.text}
         </span>
+      )}
+      {results && (
+        <button type="button" onClick={results.onOpen} className="rounded text-fg-body underline focus-visible:outline-2 focus-visible:outline-focus">
+          결과 보기 ({results.count}개)
+        </button>
       )}
     </div>
   );
