@@ -293,6 +293,7 @@ pub fn tidy(mut nodes: Vec<FlatNode>, facts: Vec<NodeFacts>, input: &TidyInput) 
                 in_repo: f.in_repo,
             };
             let verdict = judge(ctx, &here);
+            nodes[i].task = crate::core::rules::task_of(ctx, canon.as_ref(), &verdict);
             nodes[i].category = Some(verdict.category());
             nodes[i].rule_id = f.rule.map(|r| rules.rule(r).id.clone());
             nodes[i].verdict = Some(verdict);
@@ -698,6 +699,7 @@ fn extra_row(parent: &FlatNode, kind: NodeKind, label: &str, bytes: u64, count: 
         app_vendor: None,
         top_dirs: Vec::new(),
         ai: None,
+        task: None,
     }
 }
 

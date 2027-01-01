@@ -252,6 +252,7 @@ pub(crate) mod tests {
             app_vendor: None,
             top_dirs: Vec::new(),
             ai: None,
+            task: None,
         }
     }
 

@@ -124,6 +124,9 @@ pub struct FlatNode {
     /// What the AI said besides the verdict (M5 D10). `None` for every row it did not judge.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<crate::core::ai::AiNote>,
+    /// The "직접 할 일" card this row offers (M6 D1). `None` for most rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::core::rules::Task>,
 }
 
 /// The installed-app check behind the notes, for the line above the table (M4b). Stays on the
@@ -874,6 +877,7 @@ fn flatten(
         app_vendor: None,
         top_dirs: n.top_dirs,
         ai: None,
+        task: None,
     });
     n.children.sort_by(|a, b| {
         b.logical

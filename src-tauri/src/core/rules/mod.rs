@@ -48,6 +48,21 @@ pub enum Action {
     ExplainOnly,
 }
 
+/// The "직접 할 일" card a row offers (M6 D1): how the user cleans it with Windows' own
+/// tools. ClearCache never runs any of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    WindowsOld,
+    ComponentStore,
+    UpdateDownloads,
+    WindowsTemp,
+    CrashDumps,
+    Hibernation,
+    UninstallApp,
+    VirtualDisk,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerdictSource {
@@ -216,32 +231,56 @@ pub fn system_item(ctx: &ProtectContext, path: Option<&CanonPath>) -> (Action, &
     if paths::eq_ci(first, "Windows.old") || protect::is_windows_old_n(first) {
         return (Action::OfficialTool, WINDOWS_OLD_REASON);
     }
-    (system_action(ctx, c), SYSTEM_REASON)
+    (system_place(ctx, c).0, SYSTEM_REASON)
 }
 
-fn system_action(ctx: &ProtectContext, c: &CanonPath) -> Action {
+/// What a system-protected path is: the action offered and, for the Windows tools' own
+/// cleanups, which card explains it. `system_item` and `task_of` both read this one match
+/// (M6 E3), so a card never disagrees with the column.
+fn system_place(ctx: &ProtectContext, c: &CanonPath) -> (Action, Option<Task>) {
+    let first = c.comps.first().map(String::as_str).unwrap_or("");
+    if paths::eq_ci(first, "Windows.old") || protect::is_windows_old_n(first) {
+        return (Action::OfficialTool, Some(Task::WindowsOld));
+    }
     if let Some(sr) = ctx.system_root().filter(|sr| c.starts_with(sr)) {
         let rel: Vec<String> = c.comps[sr.comps.len()..]
             .iter()
             .map(|s| paths::fold(s))
             .collect();
         let rel: Vec<&str> = rel.iter().map(String::as_str).collect();
-        return match rel.as_slice() {
-            ["WINSXS", ..]
-            | ["TEMP", ..]
-            | ["MINIDUMP", ..]
-            | ["LIVEKERNELREPORTS", ..]
-            | ["MEMORY.DMP"]
-            | ["SOFTWAREDISTRIBUTION", "DOWNLOAD", ..] => Action::OfficialTool,
-            _ => Action::ExplainOnly,
+        let task = match rel.as_slice() {
+            ["WINSXS", ..] => Task::ComponentStore,
+            ["TEMP", ..] => Task::WindowsTemp,
+            ["MINIDUMP", ..] | ["LIVEKERNELREPORTS", ..] | ["MEMORY.DMP"] => Task::CrashDumps,
+            ["SOFTWAREDISTRIBUTION", "DOWNLOAD", ..] => Task::UpdateDownloads,
+            _ => return (Action::ExplainOnly, None),
         };
+        return (Action::OfficialTool, Some(task));
     }
     if c.comps.len() == 1 && c.comp_is(0, "hiberfil.sys") {
-        Action::OfficialTool
+        (Action::OfficialTool, Some(Task::Hibernation))
     } else if c.comp_is(0, "Program Files") || c.comp_is(0, "Program Files (x86)") {
-        Action::UninstallApp
+        (Action::UninstallApp, Some(Task::UninstallApp))
     } else {
-        Action::ExplainOnly
+        (Action::ExplainOnly, None)
+    }
+}
+
+/// The card a row offers (M6 D1): a Windows tool's cleanup for the system paths that have
+/// one, the app removal screen for `uninstall_app` rows (Program Files and the
+/// `%LOCALAPPDATA%\Programs` rules), and the disk tools for the folder a virtual disk sits
+/// in. Not for the folders above it (E4): they would reach the user folder.
+pub fn task_of(ctx: &ProtectContext, path: Option<&CanonPath>, v: &Verdict) -> Option<Task> {
+    if v.protections
+        .iter()
+        .any(|p| p == Protection::Self_(Reason::VirtualDisk))
+    {
+        return Some(Task::VirtualDisk);
+    }
+    match v.action {
+        Action::UninstallApp => Some(Task::UninstallApp),
+        Action::OfficialTool => path.and_then(|c| system_place(ctx, c).1),
+        _ => None,
     }
 }
 
@@ -685,6 +724,71 @@ mod tests {
             assert_eq!(v.source, VerdictSource::Safety, "{path}");
             assert_eq!(v.protection, Some(Self_(Reason::System)), "{path}");
         }
+    }
+
+    #[test]
+    fn m6_rows_offer_the_card_of_their_column() {
+        let m = builtin();
+        let c = ctx();
+        let table = [
+            (r"C:\Windows.old", Some(Task::WindowsOld)),
+            (r"C:\WINDOWS.OLD.000\Users", Some(Task::WindowsOld)),
+            (r"C:\Windows\WinSxS", Some(Task::ComponentStore)),
+            (r"C:\Windows\WinSxS\amd64_x", Some(Task::ComponentStore)),
+            (
+                r"c:\windows\softwaredistribution\download",
+                Some(Task::UpdateDownloads),
+            ),
+            (r"C:\Windows\Temp", Some(Task::WindowsTemp)),
+            (r"C:\Windows\Minidump", Some(Task::CrashDumps)),
+            (r"C:\Windows\LiveKernelReports\x", Some(Task::CrashDumps)),
+            (r"C:\Windows\MEMORY.DMP", Some(Task::CrashDumps)),
+            (r"C:\hiberfil.sys", Some(Task::Hibernation)),
+            (r"C:\Program Files", Some(Task::UninstallApp)),
+            (r"C:\Program Files (x86)\App\bin", Some(Task::UninstallApp)),
+            (r"C:\Windows", None),
+            (r"C:\Windows\System32", None),
+            (r"C:\Windows\SoftwareDistribution", None),
+            (r"C:\pagefile.sys", None),
+            (r"C:\ProgramData", None),
+            (r"C:\Users\me\Downloads", None),
+        ];
+        for (path, want) in table {
+            let v = judge_at(&m, path, &[]);
+            assert_eq!(task_of(&c, Some(&canon(path)), &v), want, "{path}");
+            // The card always matches the column.
+            let col = v.category();
+            match want {
+                Some(Task::UninstallApp) => assert_eq!(col, Category::UninstallApp, "{path}"),
+                Some(_) => assert_eq!(col, Category::OfficialTool, "{path}"),
+                None => assert!(
+                    !matches!(col, Category::OfficialTool | Category::UninstallApp),
+                    "{path}"
+                ),
+            }
+        }
+        // The per-user app rules (`%LOCALAPPDATA%\Programs`) are "앱 제거" too.
+        let app = r"C:\Users\me\AppData\Local\Programs\Tool";
+        let v = judge_at(&m, app, &[]);
+        assert_eq!(v.action, Action::UninstallApp);
+        assert_eq!(task_of(&c, Some(&canon(app)), &v), Some(Task::UninstallApp));
+        // A virtual disk: the folder it sits in offers the disk card, the folders above do not
+        // (they would reach the user folder, E4).
+        let wsl = r"C:\Users\me\AppData\Local\wsl\distro";
+        let mut here = judge_at(&m, wsl, &[]);
+        here.protections.add(Self_(Reason::VirtualDisk));
+        assert_eq!(
+            task_of(&c, Some(&canon(wsl)), &here),
+            Some(Task::VirtualDisk)
+        );
+        let mut above = judge_at(&m, r"C:\Users\me", &[]);
+        above.protections.add(Contains(Reason::VirtualDisk));
+        assert_eq!(task_of(&c, Some(&canon(r"C:\Users\me")), &above), None);
+        // No path, no system card.
+        assert_eq!(
+            task_of(&c, None, &judge_at(&m, r"C:\Windows\Temp", &[])),
+            None
+        );
     }
 
     #[test]
