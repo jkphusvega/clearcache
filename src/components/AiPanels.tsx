@@ -142,15 +142,17 @@ export function AiPreviewDialog({
 /** [결과 보기]: every row the AI judged, with what it said; [표에서 보기] finds the row. */
 export function AiResults({
   rows,
+  bytes,
   onShow,
   onClose,
 }: {
   rows: FlatNode[];
+  /** What they free together, nested rows counted once (`aiBytes`). */
+  bytes: number;
   onShow: (id: number) => void;
   onClose: () => void;
 }) {
   const close = useRef<HTMLButtonElement>(null);
-  const bytes = rows.reduce((s, n) => s + n.tree_bytes, 0);
   return (
     <Dialog title={`AI 판정 결과 ${rows.length}개 (${formatBytes(bytes)})`} initialFocus={close} onCancel={onClose} wide>
       <p className="mt-2 text-xs font-medium text-warn-fg">{AI_WARNING_LINE}</p>

@@ -41,7 +41,7 @@ import { QuarantineView } from "./components/QuarantineView";
 import { ConfirmPurge, ConfirmQuarantine, RestoreConflict, RestoreElsewhere } from "./components/QuarantineModals";
 import { QuarantineProgress, QuarantineResult } from "./components/JobPanel";
 import { AiBar, AiPreviewDialog, AiResults, AiSettings } from "./components/AiPanels";
-import { aiButton, aiDoneText, aiProgressText, aiRows } from "./lib/ai";
+import { aiButton, aiBytes, aiDoneText, aiProgressText, aiRows } from "./lib/ai";
 
 type Phase = "idle" | "walking" | "accounting" | "done" | "cancelled" | "error";
 
@@ -637,7 +637,7 @@ function App() {
           onClose={() => setSettings(false)}
         />
       )}
-      {aiResults && judged.length > 0 && <AiResults rows={judged} onShow={showInTable} onClose={() => setAiResults(false)} />}
+      {aiResults && judged.length > 0 && <AiResults rows={judged} bytes={aiBytes(result?.nodes ?? [], judged)} onShow={showInTable} onClose={() => setAiResults(false)} />}
       {aiPreview && <AiPreviewDialog preview={aiPreview} onCancel={() => setAiPreview(null)} onSend={sendAi} />}
       {modal && result && (
         <WarningModal

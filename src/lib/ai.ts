@@ -67,6 +67,17 @@ export function aiRows(nodes: FlatNode[]): FlatNode[] {
   return nodes.filter((n) => n.verdict?.source === "ai").sort((a, b) => b.tree_bytes - a.tree_bytes);
 }
 
+/** The bytes those rows free: a row below another listed row is already counted in it. */
+export function aiBytes(nodes: FlatNode[], rows: FlatNode[]): number {
+  const listed = new Set(rows.map((n) => n.id));
+  const parent = new Map(nodes.map((n) => [n.id, n.parent_id]));
+  const below = (id: number) => {
+    for (let p = parent.get(id) ?? null; p != null; p = parent.get(p) ?? null) if (listed.has(p)) return true;
+    return false;
+  };
+  return rows.filter((n) => !below(n.id)).reduce((s, n) => s + n.tree_bytes, 0);
+}
+
 /** 0.87 → "87%". */
 export function confidenceText(c: number): string {
   return `${Math.round(Math.min(1, Math.max(0, c)) * 100)}%`;

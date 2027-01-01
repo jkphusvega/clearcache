@@ -102,7 +102,7 @@ describe("AiResults", () => {
         ai: { name: "셰이더 캐시", restore_hint: "게임이 다시 만듭니다", confidence: 0.91 },
       }),
     ];
-    render(<AiResults rows={rows} onShow={onShow} onClose={onClose} />);
+    render(<AiResults rows={rows} bytes={3 * 2 ** 30} onShow={onShow} onClose={onClose} />);
     expect(screen.getByRole("heading").textContent).toBe("AI 판정 결과 1개 (3.0 GB)");
     expect(screen.getByText(AI_WARNING_LINE)).toBeTruthy();
     expect(screen.getByText("셰이더 캐시: 다시 만듭니다")).toBeTruthy();

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   aiButton,
   aiDoneText,
+  aiBytes,
   aiRows,
   aiSourceLabel,
   confidenceText,
@@ -30,6 +31,11 @@ describe("[결과 보기] rows", () => {
     ];
     expect(aiRows(nodes).map((n) => n.id)).toEqual([3, 1]);
     expect(aiRows([nodes[0], nodes[2]])).toEqual([]);
+    // A judged row inside another judged row is freed with it: counted once.
+    const inner = makeNode({ id: 5, parent_id: 3, tree_bytes: 15, verdict: makeVerdict({ source: "ai" }) });
+    const deeper = makeNode({ id: 6, parent_id: 4, tree_bytes: 9, verdict: makeVerdict({ source: "ai" }) });
+    const all = [...nodes, inner, deeper];
+    expect(aiBytes(all, aiRows(all))).toBe(20 + 5 + 9);
     expect(confidenceText(0.874)).toBe("87%");
     expect(confidenceText(1.4)).toBe("100%");
     expect(confidenceText(-1)).toBe("0%");
