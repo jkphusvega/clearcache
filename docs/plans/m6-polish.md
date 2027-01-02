@@ -113,4 +113,6 @@ M4 빌드: `npx tauri build`가 `src-tauri/target/release/bundle/nsis/ClearCache
 - 소유자가 `ClearCache_0.1.0_x64-setup.exe`를 설치했다. 설치 위치는 `%LOCALAPPDATA%\ClearCache`였다(HKCU Uninstall 키의 `InstallLocation`). Tauri NSIS 사용자별 설치의 기본값(`$LOCALAPPDATA\${PRODUCTNAME}`)이고, 계획의 `Programs` 아래가 아니었다.
 - 이 폴더는 앱이 전부터 쓰던 기록 폴더(`clearcache.db`, `clearcache-debug.db`, `ai-cache.db`, `logs`)와 같다. 제거 프로그램(`target/release/nsis/x64/installer.nsi`의 `Section Uninstall`)은 `clearcache.exe`와 `uninstall.exe`만 지우고 폴더는 비었을 때만 지운다(`RMDir`, `/r` 없음). "앱 데이터 삭제" 체크는 `com.clearcache.app` 폴더만 지운다. 그래서 제거해도 격리 기록은 남는다.
 - 발견 A7(중, 설치 전부터 있던 빈틈): `%LOCALAPPDATA%\ClearCache`는 앱 데이터 후보에서 건너뛰는 이름(`apps.json` `skip`)이라 설치 폴더로 막히지 않았고, 규칙에도 없어 "모름"으로 고를 수 있었다. 실행 중인 DB는 잠겨 "사용 중"으로 거부되지만 로그나 AI 캐시는 옮겨질 수 있었다. 고침: 보호 사유 `Reason::AppFolder`(그 폴더와 안의 모든 항목, "건드리면 안 됨"). 상위 폴더는 스캔이 보호를 위로 올려 막는다. 경로 검사에서 상위 폴더에 "포함"을 붙이면 사용자 폴더·드라이브 루트의 표시가 바뀌어 넣지 않았다. 테스트: `m6_own_app_folder_and_what_holds_it`, `m6_own_app_folder_is_protected_in_a_scan`.
+- 소유자 요청: 이름 열 제목을 누르면 이름순, 다시 누르면 크기순(`nextSort`).
+- `ClearCache` 폴더는 약 7 MB라 1 GB 기준 아래로 묶여 표에 행이 없다. 화면으로는 A7을 볼 수 없고 위 테스트로 확인한다.
 - 고친 빌드로 다시 설치하면(같은 위치에 덮어씀) 그 빌드에서 확인한다. 실행·제거 확인은 남았다.

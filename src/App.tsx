@@ -30,7 +30,7 @@ import { ProgressBar } from "./components/ProgressBar";
 import { FolderTree } from "./components/FolderTree";
 import { Summary } from "./components/Summary";
 import { CategoryStrip, FilterBanner } from "./components/CategoryStrip";
-import { endRowIds } from "./lib/sortTree";
+import { endRowIds, nextSort } from "./lib/sortTree";
 import { RULES_FAILED_LINE, SYNC_FAILED_LINE } from "./lib/grade";
 import type { SortKey } from "./lib/sortTree";
 import { alwaysAsks, asRefusal, indexSelection, isChecked, refusalText, selectionBusy, takeView, warningFor, type ShownSelection } from "./lib/selection";
@@ -566,7 +566,7 @@ function App() {
               openGroups={openGroups}
               onToggleGroup={toggleGroup}
               sort={sort}
-              onSort={() => setSort((s) => (s === "size" ? "grade" : "size"))}
+              onSort={(key) => setSort((s) => nextSort(s, key))}
               filter={filter}
               rulesFailed={result.summary.rules_failed != null}
               selection={sel}

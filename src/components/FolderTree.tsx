@@ -11,7 +11,7 @@ import { sizeLabel, type SizeSel } from "../lib/sizeLabel";
 import { blockedText, reasonLine } from "../lib/grade";
 import { appLinkChip, appLinkLine, NO_TRACE_SECTION, noTraceRows, ONE_BY_ONE, SEARCH_LABEL, SEARCH_TIP, searchable, vendorLine } from "../lib/apps";
 import { boxState, EMPTY_SELECTION, groupBox, type BoxState, type SelectionIndex } from "../lib/selection";
-import { filteredRows, groupViews, visibleRows, type SortKey } from "../lib/sortTree";
+import { compareSiblings, filteredRows, groupViews, visibleRows, type SortKey } from "../lib/sortTree";
 import { Chevron, CloudIcon, LinkIcon, LockIcon } from "./icons";
 import { Chip, VerdictCell } from "./GradeBadge";
 import { PathText } from "./PathText";
@@ -28,7 +28,8 @@ interface Props {
   openGroups: ReadonlySet<number>;
   onToggleGroup: (id: number) => void;
   sort: SortKey;
-  onSort: () => void;
+  /** A press on the 이름 or 판정 column title. */
+  onSort: (key: SortKey) => void;
   filter: Category | null;
   rulesFailed: boolean;
   selection?: SelectionIndex;
@@ -290,8 +291,11 @@ export function FolderTree({
   const views = useMemo(() => groupViews(groups, nodes, filter, sort), [groups, nodes, filter, sort]);
   const [shown, setShown] = useState<ReadonlyMap<number, number>>(new Map());
   const leftovers = useMemo(
-    () => noTraceRows(nodes).filter((n) => filter == null || n.category === filter),
-    [nodes, filter],
+    () => {
+      const rows = noTraceRows(nodes).filter((n) => filter == null || n.category === filter);
+      return sort === "name" ? rows.sort((a, b) => compareSiblings(a, b, sort)) : rows;
+    },
+    [nodes, filter, sort],
   );
   const [leftOpen, setLeftOpen] = useState(false);
   const [leftShown, setLeftShown] = useState(MEMBER_PAGE);
@@ -372,13 +376,17 @@ export function FolderTree({
           <th className="w-9 px-3 py-2">
             <span className="sr-only">선택</span>
           </th>
-          <th className="w-[24%] px-3 py-2">이름</th>
+          <th className="w-[24%] px-3 py-2" aria-sort={sort === "name" ? "ascending" : "none"}>
+            <button type="button" onClick={() => onSort("name")} className={`rounded hover:text-fg ${FOCUS}`}>
+              이름 {sort === "name" ? "▲" : "▾"}
+            </button>
+          </th>
           <th className="px-3 py-2">경로</th>
           <th className="w-[17%] px-3 py-2">크기</th>
           {cols.exts && <th className="w-[11%] px-3 py-2">확장자 상위 5</th>}
           {cols.date && <th className="w-24 px-3 py-2">수정일</th>}
           <th className="w-[25%] px-3 py-2" aria-sort={sort === "grade" ? "ascending" : "none"}>
-            <button type="button" onClick={onSort} className={`rounded hover:text-fg ${FOCUS}`}>
+            <button type="button" onClick={() => onSort("grade")} className={`rounded hover:text-fg ${FOCUS}`}>
               판정 {sort === "grade" ? "▲" : "▾"}
             </button>
           </th>

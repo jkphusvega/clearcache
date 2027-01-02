@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Category, FlatNode } from "../types";
-import { compareSiblings, endRowIds, filteredRows, groupViews, topOfCategory, visibleRows } from "./sortTree";
+import { compareSiblings, endRowIds, filteredRows, groupViews, nextSort, topOfCategory, visibleRows } from "./sortTree";
 import { makeNode, makeVerdict } from "./testNodes";
 
 function node(id: number, parent_id: number | null, name: string, logical_bytes: number | null): FlatNode {
@@ -24,6 +24,30 @@ describe("sortTree", () => {
     ];
     const names = visibleRows(nodes, new Set([0])).map((r) => r.node.name);
     expect(names).toEqual(["C:\\", "Users", "$Recycle.Bin", "ProgramData"]);
+  });
+
+  it("orders siblings by name: 가나다, then ABC without case, numbers by value; rest rows stay last", () => {
+    const nodes = [
+      node(0, null, "root", 100),
+      node(1, 0, "v10", 90),
+      node(2, 0, "Zoom", 80),
+      node(3, 0, "한글", 10),
+      node(4, 0, "apps", 1),
+      node(5, 0, "v2", 5),
+      node(6, 0, "문서", 70),
+      { ...node(7, 0, "1 GB 미만", 99), kind: "rest" as const },
+      node(8, 1, "b", 9),
+      node(9, 1, "a", 1),
+    ];
+    const names = visibleRows(nodes, new Set([0, 1]), "name").map((r) => r.node.name);
+    expect(names).toEqual(["root", "문서", "한글", "apps", "v2", "v10", "a", "b", "Zoom", "1 GB 미만"]);
+  });
+
+  it("a second press on the same column title goes back to size", () => {
+    expect(nextSort("size", "name")).toBe("name");
+    expect(nextSort("name", "name")).toBe("size");
+    expect(nextSort("grade", "name")).toBe("name");
+    expect(nextSort("name", "grade")).toBe("grade");
   });
 
   it("breaks size ties by name", () => {

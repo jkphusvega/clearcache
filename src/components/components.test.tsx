@@ -171,7 +171,7 @@ describe("FolderTree", () => {
     expect(screen.getAllByText("안전").length).toBeGreaterThan(0);
   });
 
-  it("the 판정 header is a sort button", async () => {
+  it("the 이름 and 판정 headers are sort buttons", async () => {
     const user = userEvent.setup();
     const onSort = vi.fn();
     render(
@@ -189,7 +189,8 @@ describe("FolderTree", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: /판정/ }));
-    expect(onSort).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: /^이름/ }));
+    expect(onSort.mock.calls).toEqual([["grade"], ["name"]]);
   });
 });
 

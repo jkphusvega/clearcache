@@ -6,7 +6,15 @@
 import type { Category, FlatNode, RuleGroup } from "../types";
 import { badgeRank } from "./grade";
 
-export type SortKey = "size" | "grade";
+export type SortKey = "size" | "grade" | "name";
+
+/** Korean order (가나다, then ABC), case ignored, numbers by value ("v2" before "v10"). */
+const NAMES = new Intl.Collator("ko", { numeric: true, sensitivity: "base" });
+
+/** A press on a column title: sort by it, or back to size when it already is. */
+export function nextSort(current: SortKey, pressed: SortKey): SortKey {
+  return current === pressed ? "size" : pressed;
+}
 
 export interface Row {
   node: FlatNode;
@@ -25,6 +33,10 @@ export function compareSiblings(a: SortInput, b: SortInput, sort: SortKey = "siz
   if (sort === "grade") {
     const g = badgeRank(a.verdict) - badgeRank(b.verdict);
     if (g !== 0) return g;
+  }
+  if (sort === "name") {
+    const n = NAMES.compare(a.name, b.name);
+    if (n !== 0) return n;
   }
   const am = a.logical_bytes != null;
   const bm = b.logical_bytes != null;
@@ -114,6 +126,10 @@ export function groupViews(groups: RuleGroup[], nodes: FlatNode[], category: Cat
     if (sort === "grade") {
       const g = badgeRank(a.members[0].verdict) - badgeRank(b.members[0].verdict);
       if (g !== 0) return g;
+    }
+    if (sort === "name") {
+      const n = NAMES.compare(a.group.name, b.group.name);
+      if (n !== 0) return n;
     }
     return b.group.tree_bytes - a.group.tree_bytes || a.group.name.localeCompare(b.group.name, "ko");
   });
