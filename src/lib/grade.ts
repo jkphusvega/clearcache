@@ -101,6 +101,8 @@ function reasonName(r: Reason): string {
       return "시스템 항목";
     case "quarantine":
       return "ClearCache 격리함";
+    case "app_folder":
+      return "ClearCache 프로그램 폴더";
     case "credential_path":
       return "자격 증명·앱 데이터";
     case "credential_dir":
@@ -155,6 +157,8 @@ export function protectionText(p: Protection): string {
       return "경로를 확인할 수 없어 보호합니다";
     case "quarantine":
       return "ClearCache 격리함 (보호됨)";
+    case "app_folder":
+      return "ClearCache 프로그램 폴더 (보호됨)";
   }
 }
 

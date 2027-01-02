@@ -389,6 +389,11 @@ pub fn judge(ctx: &ProtectContext, f: &Facts) -> Verdict {
                 Action::ExplainOnly,
                 "ClearCache 격리함입니다.",
             ),
+            Reason::AppFolder => safety(
+                Grade::Unknown,
+                Action::ExplainOnly,
+                "ClearCache 프로그램과 격리 기록이 있는 폴더입니다. 없애려면 설정 > 앱에서 ClearCache를 제거하세요.",
+            ),
             _ => safety(
                 Grade::Unknown,
                 Action::ExplainOnly,

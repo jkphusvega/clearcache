@@ -1287,6 +1287,42 @@ pub(crate) mod t5 {
         }
     }
 
+    /// M6 install check: ClearCache's own folder (program, records, logs) is "건드리면 안 됨" and
+    /// cannot be picked, and the folder holding it cannot be picked whole.
+    #[test]
+    fn m6_own_app_folder_is_protected_in_a_scan() {
+        let fx = fixture();
+        let root = fx.path();
+        let home = root.join("home");
+        let app = home.join(r"AppData\Local\ClearCache");
+        write_file(&app.join("clearcache.db"), 100);
+        write_file(&app.join(r"logs\scan.log"), 100);
+        let r = run(&rules_cfg(root, &home, 0));
+        for p in [&app, &app.join("logs")] {
+            let row = at(&r, p);
+            assert_eq!(row.category, Some(Category::DoNotTouch), "{p:?}");
+            assert!(
+                row.verdict
+                    .as_ref()
+                    .unwrap()
+                    .protections
+                    .iter()
+                    .any(|x| x == Protection::Self_(Reason::AppFolder)),
+                "{p:?}"
+            );
+        }
+        let local = at(&r, &home.join(r"AppData\Local"));
+        assert!(local
+            .verdict
+            .as_ref()
+            .unwrap()
+            .protections
+            .iter()
+            .any(|x| x == Protection::Contains(Reason::AppFolder)));
+        assert!(r.targets(at(&r, &app).id).is_err());
+        assert!(r.targets(local.id).is_err());
+    }
+
     #[test]
     fn t5_single_rule_folder_in_tree_and_groups_beside_it() {
         let fx = fixture();

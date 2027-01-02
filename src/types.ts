@@ -34,6 +34,7 @@ export type NodeKind = "folder" | "file" | "rest" | "virtual";
 export type Reason =
   | { kind: "system" }
   | { kind: "quarantine" }
+  | { kind: "app_folder" }
   | { kind: "credential_path" }
   | { kind: "credential_dir"; name: string }
   | { kind: "credential_file"; name: string }

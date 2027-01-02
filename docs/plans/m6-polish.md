@@ -15,7 +15,7 @@ SPEC M6 "다듬기: 필터, 경고 모달, '직접 할 일' 카드, 설치 파�
 ## 사용자 결정 (2027-01-01)
 
 - **U1 release gate는 공개할 때로 미룬다.** M6는 카드와 설치 파일까지 하고 소유자 PC에서 쓴다. 공개하기로 정하면 그때 gate를 하고, 확인 전에는 배포하지 않는다. SPEC M6 완료 기준을 그에 맞춰 나눈다.
-- **U2 설치 파일은 사용자별 설치(NSIS).** `%LOCALAPPDATA%\Programs\ClearCache`에 설치하고 관리자 창(UAC)이 뜨지 않는다. msi는 만들지 않는다.
+- **U2 설치 파일은 사용자별 설치(NSIS).** 관리자 창(UAC) 없이 `%LOCALAPPDATA%\ClearCache`에 설치된다(설치 확인에서 확인한 Tauri 기본값, 아래 "설치 확인"). msi는 만들지 않는다.
 
 ## 정한 것 (위임 범위)
 
@@ -43,7 +43,7 @@ SPEC M6 "다듬기: 필터, 경고 모달, '직접 할 일' 카드, 설치 파�
   - `virtual_disk`: WSL이면 `wsl --shutdown` 뒤 관리자 PowerShell `Optimize-VHD -Path '<경로>' -Mode Full`(Hyper-V 모듈이 있는 Pro 이상), 없으면 `diskpart`의 `compact vdisk`. Docker Desktop이면 그 앱의 설정(리소스 > 디스크 이미지)이나 `docker system prune`. 주의: 파일을 직접 지우면 그 안의 배포판·컨테이너가 모두 사라짐.
   - 모든 카드 끝: "ClearCache는 이 작업을 대신 하지 않습니다. 정리한 뒤 다시 스캔하세요."
 - **D4 화면:** 판정 칸의 근거 줄 아래에 [정리 방법](작은 글자 버튼). 누르면 `TaskDialog`(초점 [닫기], Esc). 복사는 `navigator.clipboard.writeText`, 성공하면 버튼이 "복사함"으로 바뀌고 실패하면 "복사하지 못했습니다. 글자를 직접 선택해 복사하세요." 행이 선택 불가여도 [정리 방법]은 누를 수 있다(체크와 무관).
-- **D5 설치 파일:** `tauri.conf.json`의 `bundle.targets = ["nsis"]`, `bundle.windows.nsis.installMode = "currentUser"`. 설치 위치가 `%LOCALAPPDATA%\Programs\ClearCache`이므로 ClearCache 스캔에서는 자기 폴더가 "앱 제거로 해결"로 보인다(규칙 `local-programs-app`, 맞는 동작). 앱 매니페스트는 지금처럼 `asInvoker`.
+- **D5 설치 파일:** `tauri.conf.json`의 `bundle.targets = ["nsis"]`, `bundle.windows.nsis.installMode = "currentUser"`. (계획 때는 설치 위치를 `%LOCALAPPDATA%\Programs\ClearCache`로 적었으나 틀렸다. 아래 "설치 확인".) 앱 매니페스트는 지금처럼 `asInvoker`.
 - **D6 SPEC:** 4절에 카드, 1-1 (2)(3)에 [정리 방법], 기술 스택·개발 단계 M6 완료 기준(설치 파일까지, release gate는 "공개 배포" 단계로), 개정 이력 v1.17.
 
 ## 흐름
@@ -107,3 +107,10 @@ M4 빌드 ─ nsis currentUser 설치 파일 생성
 | A6 | (참고) 릴리스 빌드 경고 1개 | 링커가 `.lib`/`.exp`를 만든다는 안내(`linker_messages`). 코드 문제 아님 |
 
 M4 빌드: `npx tauri build`가 `src-tauri/target/release/bundle/nsis/ClearCache_0.1.0_x64-setup.exe`(약 2.6 MB)를 만들었다. 설치·실행·제거 확인은 소유자 PC에 설치하는 일이라 소유자에게 묻고 한다.
+
+## 설치 확인 (2027-01-02, 소유자 PC)
+
+- 소유자가 `ClearCache_0.1.0_x64-setup.exe`를 설치했다. 설치 위치는 `%LOCALAPPDATA%\ClearCache`였다(HKCU Uninstall 키의 `InstallLocation`). Tauri NSIS 사용자별 설치의 기본값(`$LOCALAPPDATA\${PRODUCTNAME}`)이고, 계획의 `Programs` 아래가 아니었다.
+- 이 폴더는 앱이 전부터 쓰던 기록 폴더(`clearcache.db`, `clearcache-debug.db`, `ai-cache.db`, `logs`)와 같다. 제거 프로그램(`target/release/nsis/x64/installer.nsi`의 `Section Uninstall`)은 `clearcache.exe`와 `uninstall.exe`만 지우고 폴더는 비었을 때만 지운다(`RMDir`, `/r` 없음). "앱 데이터 삭제" 체크는 `com.clearcache.app` 폴더만 지운다. 그래서 제거해도 격리 기록은 남는다.
+- 발견 A7(중, 설치 전부터 있던 빈틈): `%LOCALAPPDATA%\ClearCache`는 앱 데이터 후보에서 건너뛰는 이름(`apps.json` `skip`)이라 설치 폴더로 막히지 않았고, 규칙에도 없어 "모름"으로 고를 수 있었다. 실행 중인 DB는 잠겨 "사용 중"으로 거부되지만 로그나 AI 캐시는 옮겨질 수 있었다. 고침: 보호 사유 `Reason::AppFolder`(그 폴더와 안의 모든 항목, "건드리면 안 됨"). 상위 폴더는 스캔이 보호를 위로 올려 막는다. 경로 검사에서 상위 폴더에 "포함"을 붙이면 사용자 폴더·드라이브 루트의 표시가 바뀌어 넣지 않았다. 테스트: `m6_own_app_folder_and_what_holds_it`, `m6_own_app_folder_is_protected_in_a_scan`.
+- 고친 빌드로 다시 설치하면(같은 위치에 덮어씀) 그 빌드에서 확인한다. 실행·제거 확인은 남았다.

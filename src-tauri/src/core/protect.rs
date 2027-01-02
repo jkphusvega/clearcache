@@ -156,6 +156,9 @@ pub enum Reason {
     /// SPEC system path, root system file or `%SystemRoot%`.
     System,
     Quarantine,
+    /// ClearCache's own folder, `%LOCALAPPDATA%\ClearCache`: the installed program (per-user
+    /// NSIS) and its records, AI cache and logs (M6 install check).
+    AppFolder,
     /// Browser profile, `Packages` or a Windows key store, matched by location (Q2).
     CredentialPath,
     /// `.ssh`, `.aws`, … matched by name wherever it is (Q2); `name` is the folder name.
@@ -208,17 +211,18 @@ impl Reason {
         match self {
             Reason::System => (0, ""),
             Reason::Quarantine => (1, ""),
-            Reason::SyncRoot => (2, ""),
-            Reason::CloudFile => (3, ""),
-            Reason::CredentialPath => (4, ""),
-            Reason::VirtualDisk => (5, ""),
-            Reason::CredentialFile { name } => (6, name),
-            Reason::CredentialDir { name } => (7, name),
-            Reason::Reparse => (8, ""),
-            Reason::Unresolved => (9, ""),
-            Reason::Unreadable => (10, ""),
-            Reason::DriveRoot => (11, ""),
-            Reason::UserFolderRoot => (12, ""),
+            Reason::AppFolder => (2, ""),
+            Reason::SyncRoot => (3, ""),
+            Reason::CloudFile => (4, ""),
+            Reason::CredentialPath => (5, ""),
+            Reason::VirtualDisk => (6, ""),
+            Reason::CredentialFile { name } => (7, name),
+            Reason::CredentialDir { name } => (8, name),
+            Reason::Reparse => (9, ""),
+            Reason::Unresolved => (10, ""),
+            Reason::Unreadable => (11, ""),
+            Reason::DriveRoot => (12, ""),
+            Reason::UserFolderRoot => (13, ""),
         }
     }
 
@@ -573,6 +577,8 @@ pub struct ProtectContext {
     sync_all_failed: bool,
     /// The configured quarantine root (`policy::quarantine_root`), besides the name check.
     quarantine_root: Option<CanonPath>,
+    /// `%LOCALAPPDATA%\ClearCache` (`Reason::AppFolder`).
+    app_folder: Option<CanonPath>,
     /// `USERPROFILE` as given, for bounding the gap of an unresolved location.
     home_text: Option<PathBuf>,
     /// Locations that could not be resolved. Kept instead of dropped, so the paths they would
@@ -625,6 +631,7 @@ impl ProtectContext {
         ctx.system_root = system_root;
         ctx.quarantine_root =
             policy::quarantine_root(env("SystemRoot").as_deref()).and_then(|q| CanonPath::new(&q));
+        ctx.app_folder = env("LOCALAPPDATA").and_then(|p| CanonPath::new(&p.join("ClearCache")));
         ctx.user_home = user_home;
         ctx.personal_folders = personal;
         ctx.credential_dirs = credential;
@@ -780,6 +787,11 @@ impl ProtectContext {
             && quarantine.is_some_and(|q| q.starts_with(c) && q.comps.len() > c.comps.len())
         {
             out.add(Contains(Reason::Quarantine));
+        }
+        // ClearCache's own folder. The folders above it are blocked the usual way, by the scan
+        // lifting this to them (S2), so a path check does not re-label the user folder.
+        if self.app_folder.as_ref().is_some_and(|a| c.starts_with(a)) {
+            out.add(Self_(Reason::AppFolder));
         }
         for name in c.comps.iter().filter_map(|x| credential_dir(x)) {
             out.add(Self_(Reason::CredentialFile { name }));
@@ -1296,6 +1308,25 @@ mod tests {
         ] {
             assert_eq!(prot(&ctx, p), Some(Self_(Reason::Quarantine)), "{p}");
         }
+    }
+
+    #[test]
+    fn m6_own_app_folder_and_what_holds_it() {
+        let ctx = ctx();
+        for p in [
+            r"C:\Users\me\AppData\Local\ClearCache",
+            r"c:\users\me\appdata\local\clearcache\logs",
+            r"C:\Users\me\AppData\Local\ClearCache\clearcache.exe",
+        ] {
+            assert_eq!(prot(&ctx, p), Some(Self_(Reason::AppFolder)), "{p}");
+        }
+        assert_eq!(prot(&ctx, r"C:\Users\me\AppData\Local"), None);
+        // A sibling with a longer name is not it.
+        let sibling = Path::new(r"C:\Users\me\AppData\Local\ClearCacheX");
+        assert!(!ctx
+            .path_protections(sibling)
+            .iter()
+            .any(|p| matches!(p, Self_(Reason::AppFolder) | Contains(Reason::AppFolder))));
     }
 
     #[test]
